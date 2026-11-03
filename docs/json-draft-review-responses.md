@@ -94,3 +94,22 @@ The validator leaves the submitted response unchanged and returns counts only
 after every check passes. CLI output includes `confirm`, `correct`, `uncertain`,
 `unreviewed`, and `finalized: false`. Any later finalization or promotion remains
 a separate hash-bound operation requiring its own authorization and checks.
+
+## Consolidated eight-case batch
+
+`backend/scripts/consolidate_json_draft_review_batch.py` combines the pinned
+six-case proposal with two pinned provisional cases. It checks finalized and
+protected match identities before decoding candidate payloads, verifies the
+source and evidence hashes, and refuses to overwrite an output file. Supply
+`--historical`, `--original`, `--incremental`, `--freeze`, and `--output` paths;
+keep the output under a new private directory. The six original case objects
+and hashes remain unchanged. Review responses must name the exact batch file
+and its new SHA-256; existing six-case responses are not migrated.
+
+The additional W2_0008 G1 case has seven supported proposals, including an R5
+commitment caveat. W4_0002 G2 has only B2,B3 and R3 supported. Its displayed R5
+hero is explicitly unsupported. Reviewers may submit independently reviewed
+cases or batches in the per-batch form. Unsupported batches may be marked
+`Uncertain`, but cannot be confirmed, corrected, or covered by compact
+`confirm_all_batches`. The partial game is ineligible for complete-game
+finalization unless separately supported evidence and approval exist.

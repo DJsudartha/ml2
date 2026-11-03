@@ -460,6 +460,8 @@ def _review_decisions(reviewed: dict, proposals: dict) -> list:
     if not compact:
         require(isinstance(reviewed["batches"], list) and reviewed["batches"], "empty review batches")
         return reviewed["batches"]
+    require(all(p.get("evidence_supported_candidate", True) is True for p in proposals.values()),
+            "compact confirmation includes unsupported batches")
     attestation = reviewed["confirm_all_batches"]
     require(isinstance(attestation, dict) and set(attestation) == {
         "decision", "all_seven_batches_checked", "batch_proposal_sha256",
@@ -542,6 +544,9 @@ def validate_review_response(batch_file: dict, response: dict, *, complete: bool
             action = decision["decision"]
             require(action is None or isinstance(action, str)
                     and action in {"Confirm", "Correct", "Uncertain"}, "invalid review decision")
+            require(action not in {"Confirm", "Correct"}
+                    or proposal.get("evidence_supported_candidate", True) is True,
+                    "unsupported batch cannot be confirmed or corrected")
             if action is None:
                 require(decision["source_inspected"] is False and decision["corrected_heroes"] == []
                         and decision["source_note"] is None and decision["reviewed_at"] is None,

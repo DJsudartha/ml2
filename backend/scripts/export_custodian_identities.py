@@ -1,6 +1,7 @@
 """Project explicitly mapped synthetic producer inputs into bounded identity metadata.
 
-No real-data execution mode exists. Declared authority is never authenticated here.
+The ordinary CLI stays synthetic-only. Bound privileged execution is supervised
+by authorized_custodian_execution; declared authority is never authenticated here.
 """
 
 from __future__ import annotations
@@ -144,12 +145,12 @@ def contract_fields(contract):
     require(contract["acceptance"] == "custodian_declared", "contract_acceptance_missing")
 
 
-def source_map(value):
+def source_map(value, *, origin="synthetic"):
     fields(value, ("schema_version", "kind", "data_origin", "contract", "authority_revision",
                    "previous_authority_sha256", "as_of", "currentness", "coverage_gaps", "sources"))
     require(type(value["schema_version"]) is int and value["schema_version"] == 1
             and value["kind"] == "custodian_identity_source_map", "invalid_source_map")
-    require(value["data_origin"] == "synthetic", "synthetic_only")
+    require(value["data_origin"] == origin, "synthetic_only" if origin == "synthetic" else "real_origin_required")
     contract = value["contract"]
     contract_fields(contract)
     identifier(value["authority_revision"])
@@ -257,24 +258,31 @@ def export(args):
     if previous:
         records = previous["exclusions.json"]["records"] + records
         candidate_records = previous["candidates.json"]["records"] + candidate_records
-    envelope = {key: mapping[key] for key in ("data_origin", "contract", "authority_revision",
-                "previous_authority_sha256", "as_of", "currentness", "coverage_gaps")}
-    envelope.update(source_map_sha256=mapping_hash, created_at=datetime.now(timezone.utc).isoformat(), **LIMITATIONS)
-    envelope["projection_sha256"] = {"exclusions": digest(encoded(records)), "candidates": digest(encoded(candidate_records))}
-    exclusions = {"schema_version": 1, "kind": "custodian_exclusion_authority", "envelope": envelope, "records": records}
-    candidates = {"schema_version": 1, "kind": "custodian_candidate_index", "envelope": envelope, "records": candidate_records}
-    artifacts = {"exclusions.json": encoded(exclusions), "candidates.json": encoded(candidates)}
-    receipt = {"schema_version": 1, "kind": "custodian_export_receipt",
-               "sha256": {name: digest(raw) for name, raw in artifacts.items()}, **LIMITATIONS}
-    artifacts["receipt.json"] = encoded(receipt)
-    check_documents(exclusions, candidates, receipt, artifacts)
+    artifacts = projection_artifacts(mapping, mapping_hash, records, candidate_records)
     target.mkdir()
     for name, raw in artifacts.items():
         with (target / name).open("xb") as handle:
             handle.write(raw)
 
 
-def check_documents(exclusions, candidates, receipt, raw):
+def projection_artifacts(mapping, mapping_hash, records, candidate_records, *, execution=None):
+    envelope = {key: mapping[key] for key in ("data_origin", "contract", "authority_revision",
+                "previous_authority_sha256", "as_of", "currentness", "coverage_gaps")}
+    envelope.update(source_map_sha256=mapping_hash, created_at=datetime.now(timezone.utc).isoformat(), **LIMITATIONS)
+    envelope["projection_sha256"] = {"exclusions": digest(encoded(records)), "candidates": digest(encoded(candidate_records))}
+    if execution is not None:
+        envelope["execution"] = execution
+    exclusions = {"schema_version": 1, "kind": "custodian_exclusion_authority", "envelope": envelope, "records": records}
+    candidates = {"schema_version": 1, "kind": "custodian_candidate_index", "envelope": envelope, "records": candidate_records}
+    artifacts = {"exclusions.json": encoded(exclusions), "candidates.json": encoded(candidates)}
+    receipt = {"schema_version": 1, "kind": "custodian_export_receipt",
+               "sha256": {name: digest(raw) for name, raw in artifacts.items()}, **LIMITATIONS}
+    artifacts["receipt.json"] = encoded(receipt)
+    check_documents(exclusions, candidates, receipt, artifacts, execution=execution)
+    return artifacts
+
+
+def check_documents(exclusions, candidates, receipt, raw, *, execution=None):
     """Validate released metadata only; never inspect any source or embedded reference."""
     fields(receipt, ("schema_version", "kind", "sha256", *LIMITATIONS))
     require(type(receipt["schema_version"]) is int and receipt["schema_version"] == 1
@@ -285,9 +293,14 @@ def check_documents(exclusions, candidates, receipt, raw):
         hash_value(receipt["sha256"][name])
         require(digest(raw[name]) == receipt["sha256"][name], "export_hash_mismatch")
     envelope = exclusions.get("envelope")
+    extra = ("execution",) if execution is not None else ()
     fields(envelope, ("data_origin", "contract", "authority_revision", "previous_authority_sha256",
-                      "as_of", "currentness", "coverage_gaps", "source_map_sha256", "created_at", "projection_sha256", *LIMITATIONS))
-    require(envelope["data_origin"] == "synthetic", "synthetic_only")
+                      "as_of", "currentness", "coverage_gaps", "source_map_sha256", "created_at", "projection_sha256", *LIMITATIONS, *extra))
+    if execution is None:
+        require(envelope["data_origin"] == "synthetic", "synthetic_only")
+    else:
+        require(envelope["data_origin"] == "real" and envelope["execution"] == execution,
+                "execution_provenance_required")
     require(all(envelope[key] is False for key in LIMITATIONS), "invalid_limitations")
     contract_fields(envelope["contract"])
     identifier(envelope["authority_revision"])
@@ -394,14 +407,15 @@ def check_succession(records):
     require(visited == len(edges), "conflicting_succession")
 
 
-def load_bundle(inputs, name):
+def load_bundle(inputs, name, *, execution=None):
     directory = bounded_path(inputs, name)
     documents, raw = {}, {}
     # Fixed filenames only, never directory enumeration or receipt-supplied paths.
     for filename in ("exclusions.json", "candidates.json", "receipt.json"):
         path = bounded_path(inputs, f"{name}/{filename}")
         documents[filename], raw[filename] = read_json(path, return_raw=True)
-    check_documents(documents["exclusions.json"], documents["candidates.json"], documents["receipt.json"], raw)
+    check_documents(documents["exclusions.json"], documents["candidates.json"], documents["receipt.json"], raw,
+                    execution=execution)
     return documents, directory
 
 
@@ -425,6 +439,8 @@ def continuity(envelope, previous, records=None, candidates=None):
 def metadata_report(exclusions, candidates):
     envelope = exclusions["envelope"]
     blockers = set()
+    if envelope.get("execution", {}).get("mode") == "partial_quarantine":
+        blockers.add("partial_quarantine")
     if envelope["currentness"] != "declared_current":
         blockers.add("authority_currentness_unresolved")
     if envelope["coverage_gaps"]:

@@ -25,6 +25,7 @@ SOURCE_NAMES = (
     "backend/services/data/__init__.py", "backend/services/common/file_utils.py",
     "backend/services/data/pick_order_exclusions.py", "backend/scripts/export_custodian_identities.py",
     "backend/scripts/prove_selector_isolation.py", "backend/scripts/prove_exporter_isolation.py",
+    "backend/scripts/authorized_custodian_execution.py",
 )
 
 LIMITATIONS = {"real_source_execution_authorized": False, "completeness_established": False,
@@ -105,11 +106,18 @@ def execute(command, *, timeout=30):
 
 
 def container_observation(docker, image_id, staging, stage, *, unsafe):
-    name = f"ml2-exporter-proof-{uuid.uuid4().hex}"
     mounts = {"/code": staging / "code", "/inputs": staging / stage}
     if unsafe:
         mounts["/forbidden/canary.json"] = staging / (
             "canary.json" if stage == "export" else "export/mixed-source.json")
+    observer = ["-B", "-m", "backend.scripts.prove_exporter_isolation", "observe", "--stage", stage,
+                "--inputs", "/inputs", "--output-root", "/output", "--canary", "/forbidden/canary.json"]
+    return inspected_container(docker, image_id, mounts, observer)
+
+
+def inspected_container(docker, image_id, mounts, observer, *, before_start=None):
+    """One inspected resource/mount boundary shared by fixture and authorized runs."""
+    name = f"ml2-exporter-proof-{uuid.uuid4().hex}"
     command = [docker, "create", "--name", name, "--label", f"ml2.exporter-proof={name}",
                "--pull=never", "--network=none", "--ipc=none", "--read-only", "--cap-drop=ALL",
                "--security-opt=no-new-privileges", "--user=65534:65534", "--pids-limit=32",
@@ -119,8 +127,6 @@ def container_observation(docker, image_id, staging, stage, *, unsafe):
         command += ["--tmpfs", f"{target}:{options}"]
     for target, source in mounts.items():
         command += ["--mount", f"type=bind,source={source},target={target},readonly"]
-    observer = ["-B", "-m", "backend.scripts.prove_exporter_isolation", "observe", "--stage", stage,
-                "--inputs", "/inputs", "--output-root", "/output", "--canary", "/forbidden/canary.json"]
     command += [image_id, *observer]
     created = False
     try:
@@ -141,6 +147,14 @@ def container_observation(docker, image_id, staging, stage, *, unsafe):
                        or mounts.get(mount["Destination"]) != Path(mount["Source"])
                        for mount in actual["Mounts"])):
             raise ProofError("unexpected_isolation_configuration")
+        boundary = {**{key: host[key] for key in LIMITS}, "Tmpfs": host["Tmpfs"],
+                    "User": config["User"], "WorkingDir": config["WorkingDir"],
+                    "mounts": {target: "read_only" for target in mounts},
+                    "environment_keys": sorted(item.split("=", 1)[0] for item in config["Env"]),
+                    "Ulimits": host["Ulimits"], "timeout_seconds": 60}
+        if before_start is not None:
+            # The supervisor writes metadata only after inspecting this actual container.
+            before_start(identities_hash(actual), boundary)
         run = subprocess.run([docker, "start", "--attach", name], capture_output=True, text=True,
                              check=False, timeout=60)
         state = json.loads(execute([docker, "inspect", "--format", "{{json .State}}", name]))
@@ -148,15 +162,15 @@ def container_observation(docker, image_id, staging, stage, *, unsafe):
             raise ProofError("container_did_not_complete_cleanly")
         observed = json.loads(run.stdout)
         observed.update(exit_code=state["ExitCode"], attach_exit_code=run.returncode)
-        boundary = {**{key: host[key] for key in LIMITS}, "Tmpfs": host["Tmpfs"],
-                    "User": config["User"], "WorkingDir": config["WorkingDir"],
-                    "mounts": {target: "read_only" for target in mounts},
-                    "environment_keys": sorted(item.split("=", 1)[0] for item in config["Env"]),
-                    "Ulimits": host["Ulimits"], "timeout_seconds": 60}
         return observed, boundary
     finally:
         if created:
             execute([docker, "rm", "--force", name])
+
+
+def identities_hash(actual):
+    # Bind exact source paths and configuration without printing those host paths.
+    return digest(json.dumps({key: actual[key] for key in ("HostConfig", "Config", "Mounts")}, sort_keys=True).encode())
 
 
 def prove(report, output):

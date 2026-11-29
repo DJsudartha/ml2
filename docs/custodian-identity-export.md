@@ -1,10 +1,16 @@
 # Custodian identity export
 
 This stdlib CLI derives identities from directly mapped producer files. It does
-not require an already-extracted identity inventory. Implementation and tests are
-synthetic-only: maps declaring `data_origin: real` are rejected. That declaration
+not require an already-extracted identity inventory. Ordinary `export` and `validate`
+remain synthetic-only: maps declaring `data_origin: real` are rejected. That declaration
 is a phase guard, not proof that bytes are synthetic or an isolation mechanism.
 Do not point this command at real protected sources under the present approval.
+
+The separate [authorized execution supervisor](authorized-custodian-execution.md)
+adds an honest privileged-input path with exact external execution-record bindings
+and inspected runtime controls. Its implementation/tests use wholly synthetic
+files and fictional approvals. No actual source inventory or real run is approved
+by implementing that capability or passing its synthetic proof.
 
 The approved cadence is initial and material source-authority/coverage contract
 review by the custodian, followed by automatic validated versioned refreshes within the

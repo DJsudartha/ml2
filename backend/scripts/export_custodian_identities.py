@@ -16,6 +16,7 @@ from backend.services.data.pick_order_exclusions import EXCLUSION_REASONS, valid
 
 
 KINDS = {"experimental_holdout", "experimental_candidates", "consistency_selection", "raw_tournament"}
+MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
 LIMITATIONS = {
     "custodian_identity_authenticated": False,
     "completeness_established": False,
@@ -42,7 +43,9 @@ def require(condition, code):
 
 
 def encoded(value):
-    return (json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
+    raw = (json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    require(len(raw) <= MAX_DOCUMENT_BYTES, "output_too_large")
+    return raw
 
 
 def digest(raw):
@@ -74,8 +77,8 @@ def unique_object(pairs):
 def read_json(path, expected=None, *, return_raw=False):
     # Bound the read itself, not just the allocation after reading a whole file.
     with path.open("rb") as handle:
-        raw = handle.read(16 * 1024 * 1024 + 1)
-    require(len(raw) <= 16 * 1024 * 1024, "input_too_large")
+        raw = handle.read(MAX_DOCUMENT_BYTES + 1)
+    require(len(raw) <= MAX_DOCUMENT_BYTES, "input_too_large")
     actual = digest(raw)
     require(expected is None or actual == expected, "source_hash_mismatch")
     value = json.loads(raw, object_pairs_hook=unique_object,
@@ -411,6 +414,12 @@ def continuity(envelope, previous, records=None, candidates=None):
                 <= {encoded(record) for record in candidates}, "historical_exposure_removed")
 
 
+def has_known_restriction(assertion):
+    return (assertion["reservation"] in ("protected", "reserved")
+            or assertion["lineage"] == "retired"
+            or assertion["reason"] in ("retired_holdout", "reserved_evaluation"))
+
+
 def metadata_report(exclusions, candidates):
     envelope = exclusions["envelope"]
     blockers = set()
@@ -425,6 +434,17 @@ def metadata_report(exclusions, candidates):
         if ("unknown" in (assertion["reservation"], assertion["reason"], assertion["lineage"])
                 or "unknown" in assertion["exposure"]):
             blockers.add("identity_authority_unresolved")
+    # The legacy consumer compares bare game and match IDs. Check the complete
+    # rich projections before filtering: layouts and revisions do not distinguish
+    # qualified identities, but namespaces do. Never invent a flattened alias.
+    legacy_identities = {}
+    for record in exclusions["records"] + candidates["records"]:
+        for key in ("game_id", "match_id"):
+            bare_key = (key, record[key])
+            qualified = (record["namespace"], record[key])
+            if bare_key in legacy_identities and legacy_identities[bare_key] != qualified:
+                blockers.add("narrow_registry_namespace_unrepresentable")
+            legacy_identities[bare_key] = qualified
     # Restrictions propagate to the whole connected match identity, across aliases
     # and historical succession. These are identity edges, never filesystem paths.
     graph = {}
@@ -433,8 +453,7 @@ def metadata_report(exclusions, candidates):
         match = (record["namespace"], record["match_id"])
         graph.setdefault(match, set())
         assertion = record["assertions"]
-        if (assertion["reservation"] in ("protected", "reserved")
-                or assertion["lineage"] == "retired"):
+        if has_known_restriction(assertion):
             restricted.add(match)
         for key in ("aliases", "predecessors", "successors"):
             for reference in assertion[key]:
@@ -456,12 +475,11 @@ def metadata_report(exclusions, candidates):
                             | {"blocked": bool(reasons), "reasons": sorted(reasons)})
     registry = None
     entries = {}
-    entry_namespaces = {}
     # Candidate-source restrictions are not entries in the exclusion projection.
     # Withhold the narrow output rather than silently dropping their protection.
     for record in candidates["records"]:
         assertion = record["assertions"]
-        if assertion["reservation"] in ("protected", "reserved") or assertion["lineage"] == "retired":
+        if has_known_restriction(assertion):
             blockers.add("narrow_registry_candidate_restriction_unrepresentable")
         if any(assertion[key] for key in ("aliases", "predecessors", "successors")):
             blockers.add("narrow_registry_lineage_unrepresentable")
@@ -476,15 +494,13 @@ def metadata_report(exclusions, candidates):
                  "source": f"custodian:{record['source_id']}:{record['authority_revision']}"}
         gid = record["game_id"]
         identity = (record["namespace"], gid)
-        if gid in entry_namespaces and entry_namespaces[gid] != record["namespace"]:
-            blockers.add("narrow_registry_namespace_unrepresentable")
         if identity in entries:
             require(all(entries[identity][key] == entry[key] for key in ("liquipedia_match_id", "layout_id")),
                     "conflicting_historical_identity")
         else:
             # One truthful historical reason suffices for the narrow match block;
             # the richer artifact retains every reservation/exposure record.
-            entries[identity], entry_namespaces[gid] = entry, record["namespace"]
+            entries[identity] = entry
     if not entries:
         blockers.add("narrow_registry_empty")
     if not blockers:

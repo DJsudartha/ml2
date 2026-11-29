@@ -163,6 +163,11 @@ externally pinned acceptance identify exactly which historical uncertainty was
 resolved. Reporting/adaptation excludes only those resolved historical rows from
 its effective view and reports historical/effective/resolved counts separately.
 Every unlisted unknown remains blocking.
+Positive `retired_holdout` and `reserved_evaluation` reasons remain restrictive
+independently of reservation/lineage declarations, including after unknowns are
+resolved. A candidate carrying either reason stays blocked, connected identities
+inherit the restriction, and the narrow registry is withheld when it cannot
+represent that candidate-source restriction.
 
 Replacement facts must retain or strengthen known protected/reserved status,
 preserve all known positive exposure and every alias/predecessor/successor edge,
@@ -178,8 +183,10 @@ human signoff; changing or omitting its earlier entries is rejected.
 ## Synthetic verification and trust limits
 
 `observe-fixture` accepts fictional records only and never opens caller-named
-privileged source files. It substitutes explicitly committed synthetic fixture
-bytes into an owned temporary directory. Its output is always simulation-only and
+privileged source files. It substitutes the committed synthetic holdout fixture,
+or its closed candidate variant with fixed kind/game/match identifiers, into an
+owned temporary directory. No caller payload values enter either variant.
+Its output is always simulation-only and
 does not establish runtime isolation. `_project` and `_validate` are worker protocol
 entry points, not approval interfaces; projection requires the physical restricted
 worker observations and the supervisor's current execution context.

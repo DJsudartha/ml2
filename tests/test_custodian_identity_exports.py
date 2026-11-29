@@ -567,6 +567,50 @@ def test_candidate_restrictions_cannot_be_omitted_from_requested_registry(tmp_pa
     assert not (tmp_path / "outputs/registry.json").exists()
 
 
+@pytest.mark.parametrize("reason,restricted", [
+    ("retired_holdout", True), ("reserved_evaluation", True), ("development", False),
+])
+def test_candidate_reason_independently_restricts_fresh_contradictory_declarations(tmp_path, reason, restricted):
+    mapping = setup_source(tmp_path)
+    add_candidate(tmp_path, mapping)
+    mapping["sources"][1]["assertions"].update(reservation="unreserved", reason=reason, lineage="none")
+    write_json(tmp_path / "map.json", mapping)
+    assert export(tmp_path).returncode == 0
+    assert validate(tmp_path).returncode == 0
+    report = json.loads((tmp_path / "outputs/validation.json").read_bytes())
+    candidate = report["candidate_dispositions"][0]
+    assert candidate["blocked"] is restricted
+    assert ("historical_reservation" in candidate["reasons"]) is restricted
+    assert report["narrow_registry_available"] is not restricted
+    assert ("narrow_registry_candidate_restriction_unrepresentable" in report["blockers"]) is restricted
+    result = run_cli("validate", "--input-root", tmp_path, "--bundle", "outputs/bundle",
+                     "--output-root", tmp_path / "outputs", "--output", "registry-attempt.json",
+                     "--registry-output", "registry.json")
+    assert (result.returncode != 0) is restricted
+    assert (tmp_path / "outputs/registry.json").exists() is not restricted
+
+
+@pytest.mark.parametrize("reason", ["retired_holdout", "reserved_evaluation"])
+def test_candidate_reason_restrictions_propagate_to_connected_identities(tmp_path, reason):
+    mapping = setup_source(tmp_path)
+    add_candidate(tmp_path, mapping, match="restricted-match")
+    restricted = mapping["sources"][1]
+    restricted["assertions"].update(reason=reason, aliases=[{"namespace": "event", "match_id": "connected-match"}])
+    other = json.loads(json.dumps(restricted))
+    other.update(source_id="connected-source", path="connected.json")
+    other["assertions"].update(reason="development", aliases=[])
+    other["sha256"] = write_json(tmp_path / "connected.json", {"series": [{"games": [{
+        "liquipedia_match_id": "connected-match", "game_no": 1, "blue_team": CANARY}]}]})
+    mapping["sources"].append(other)
+    write_json(tmp_path / "map.json", mapping)
+    assert export(tmp_path).returncode == 0
+    assert validate(tmp_path).returncode == 0
+    report = json.loads((tmp_path / "outputs/validation.json").read_bytes())
+    assert len(report["candidate_dispositions"]) == 2
+    assert all(row["blocked"] and "historical_reservation" in row["reasons"] for row in report["candidate_dispositions"])
+    assert report["narrow_registry_available"] is False
+
+
 @pytest.mark.parametrize("candidate_source", [True, False])
 @pytest.mark.parametrize("contradiction", [True, False])
 def test_concurrent_match_exposure_assertions_are_reconciled(tmp_path, candidate_source, contradiction):

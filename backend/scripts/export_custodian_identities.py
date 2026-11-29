@@ -442,6 +442,11 @@ def continuity(envelope, previous, records=None, candidates=None, *, contract_ac
                 <= {encoded(record) for record in candidates}, "historical_exposure_removed")
 
 
+def has_known_restriction(assertion):
+    return (assertion["reservation"] in ("protected", "reserved") or assertion["lineage"] == "retired"
+            or assertion["reason"] in ("retired_holdout", "reserved_evaluation"))
+
+
 def metadata_report(exclusions, candidates):
     envelope = exclusions["envelope"]
     blockers = set()
@@ -466,8 +471,7 @@ def metadata_report(exclusions, candidates):
         match = (record["namespace"], record["match_id"])
         graph.setdefault(match, set())
         assertion = record["assertions"]
-        if (assertion["reservation"] in ("protected", "reserved")
-                or assertion["lineage"] == "retired"):
+        if has_known_restriction(assertion):
             restricted.add(match)
         for key in ("aliases", "predecessors", "successors"):
             for reference in assertion[key]:
@@ -494,7 +498,7 @@ def metadata_report(exclusions, candidates):
     # Withhold the narrow output rather than silently dropping their protection.
     for record in candidates["records"]:
         assertion = record["assertions"]
-        if assertion["reservation"] in ("protected", "reserved") or assertion["lineage"] == "retired":
+        if has_known_restriction(assertion):
             blockers.add("narrow_registry_candidate_restriction_unrepresentable")
         if any(assertion[key] for key in ("aliases", "predecessors", "successors")):
             blockers.add("narrow_registry_lineage_unrepresentable")

@@ -322,9 +322,14 @@ def observe_fixture(args):
         fixture_root = Path(directory)
         fixture_paths = []
         for source in mapping["sources"]:
-            identities.require(source["kind"] == "experimental_holdout", "unsupported_fixture_kind")
+            identities.require(source["kind"] in ("experimental_holdout", "experimental_candidates"), "unsupported_fixture_kind")
             raw = subprocess.run(["git", "show", "HEAD:tests/fixtures/exporter_isolation/mixed-source.json"],
                                  cwd=ROOT, capture_output=True, check=True, timeout=10).stdout
+            if source["kind"] == "experimental_candidates":
+                payload = json.loads(raw)
+                payload["kind"] = "original_candidates_for_review"
+                payload["games"][0].update(game_id="synthetic-candidate-game", match_id="synthetic-candidate-match")
+                raw = identities.encoded(payload)
             path = identities.bounded_path(fixture_root, source["path"])
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)

@@ -187,6 +187,10 @@ Protected/reserved and retired identities block every related candidate match,
 including aliases and predecessors/successors. Unresolved authority/exposure or
 coverage conservatively blocks the whole declared run, without claiming a more
 precise affected scope than the assertions establish.
+The positive reasons `retired_holdout` and `reserved_evaluation` independently
+retain that restriction, even alongside `reservation: unreserved` and
+`lineage: none`. Candidate-source restrictions withhold the narrow registry rather
+than becoming authoritative exclusion entries or silently disappearing.
 
 ## Refresh continuity and limits
 

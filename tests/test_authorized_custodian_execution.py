@@ -177,6 +177,65 @@ def test_quarantine_unknowns_can_be_explicitly_resolved_without_discarding_histo
     assert decision["qualification_gate_enabled"] is False
 
 
+@pytest.mark.parametrize("reason,restricted", [
+    ("retired_holdout", True), ("reserved_evaluation", True), ("development", False),
+])
+def test_resolving_candidate_unknowns_cannot_clear_its_positive_reason(tmp_path, reason, restricted):
+    packet = setup_packet(tmp_path)
+    mapping, package = packet[4], packet[3]
+    mapping.update(currentness="declared_current", coverage_gaps=[])
+    mapping["contract"]["source_kinds"].append("experimental_candidates")
+    mapping["sources"][0]["assertions"].update(reservation="reserved", exposure=["none_declared"],
+                                              reason="development", lineage="none")
+    candidate_payload = json.loads((ROOT / "tests/fixtures/exporter_isolation/mixed-source.json").read_bytes())
+    candidate_payload["kind"] = "original_candidates_for_review"
+    candidate_payload["games"][0].update(game_id="synthetic-candidate-game", match_id="synthetic-candidate-match")
+    candidate_hash = write(Path(package["source_root"]) / "candidate.json", candidate_payload)
+    mapping["sources"].append({"source_id": "synthetic-candidate-source", "kind": "experimental_candidates", "version": 1,
+        "path": "candidate.json", "sha256": candidate_hash, "namespace": "synthetic-event", "layout_id": "synthetic-layout",
+        "assertions": {"reservation": "unknown", "reason": reason, "exposure": ["none_declared"], "lineage": "unknown",
+            "aliases": [], "predecessors": [], "successors": []}})
+    package["mounts"].append({"source_id": "synthetic-candidate-source", "path": "candidate.json",
+                              "sha256": candidate_hash, "target": "/sources/source-001.json"})
+    packet = accept_fictional_contract(packet)
+    assert observe(packet).returncode == 0
+    previous = Path(package["output_root"]) / package["output"]
+    old_candidate_bytes = (previous / "candidates.json").read_bytes()
+    old_record = json.loads(old_candidate_bytes)["records"][0]
+    previous_authority = hashlib.sha256((previous / "exclusions.json").read_bytes()).hexdigest()
+    package.update(output="resolved-candidates-r2", previous_bundle={"path": str(previous),
+        "receipt_sha256": receipt_pin(previous), "authorization_sha256": packet[2]})
+    mapping.update(authority_revision="r2", previous_authority_sha256=previous_authority)
+    mapping["sources"][1]["assertions"].update(reservation="unreserved", lineage="none")
+    acceptance_path = Path(package["coverage_acceptance"]["path"])
+    acceptance = json.loads(acceptance_path.read_bytes())
+    acceptance["revisions"] = [{"previous_authority_sha256": previous_authority,
+        "previous_contract_sha256": hashlib.sha256((json.dumps(mapping["contract"], sort_keys=True, indent=2) + "\n").encode()).hexdigest(),
+        "authority_revision": "r2", "resolutions": [{"record_sha256": hashlib.sha256(
+            (json.dumps(old_record, sort_keys=True, indent=2) + "\n").encode()).hexdigest()}]}]
+    package["coverage_acceptance"]["sha256"] = write(acceptance_path, acceptance)
+    packet = reseal(packet)
+    result = observe(packet)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report["resolved_historical_records"] == 1
+    assert len(report["candidate_dispositions"]) == 1
+    assert report["candidate_dispositions"][0]["blocked"] is restricted
+    assert ("historical_reservation" in report["candidate_dispositions"][0]["reasons"]) is restricted
+    assert report["narrow_registry_available"] is not restricted
+    assert report["qualification_gate_enabled"] is False
+    assert report["draft_quality_gate_enabled"] is False
+    current = Path(package["output_root"]) / package["output"]
+    assert json.loads((current / "candidates.json").read_bytes())["records"][0] == old_record
+    assert (previous / "candidates.json").read_bytes() == old_candidate_bytes
+    released = run_cli("validate-authorized", "--bundle", current, "--authorization-sha256", packet[2],
+                       "--receipt-sha256", report["receipt_sha256"])
+    assert released.returncode == 0, released.stdout + released.stderr
+    validated = json.loads(released.stdout)
+    assert validated["candidate_dispositions"][0]["blocked"] is restricted
+    assert validated["narrow_registry_available"] is not restricted
+
+
 @pytest.mark.parametrize("fault,expected", [
     ("missing_acceptance", "coverage_acceptance_required"),
     ("acceptance_contract", "coverage_acceptance_mismatch"),

@@ -332,7 +332,15 @@ def check_documents(exclusions, candidates, receipt, raw):
             if any(record["assertions"][key] for key in ("aliases", "predecessors", "successors")):
                 group = (record["source_id"], record["source_sha256"], record["authority_revision"])
                 require(len(source_matches[group]) == 1, "ambiguous_source_relationships")
-    check_succession(exclusions["records"] + candidates["records"])
+    records = exclusions["records"] + candidates["records"]
+    match_exposures = {}
+    for record in records:
+        match_revision = (record["namespace"], record["match_id"], record["authority_revision"])
+        exposure = match_exposures.setdefault(match_revision, set())
+        exposure.update(record["assertions"]["exposure"])
+        require("none_declared" not in exposure or not exposure - {"none_declared", "unknown"},
+                "conflicting_exposure")
+    check_succession(records)
 
 
 def check_succession(records):
@@ -449,6 +457,14 @@ def metadata_report(exclusions, candidates):
     registry = None
     entries = {}
     entry_namespaces = {}
+    # Candidate-source restrictions are not entries in the exclusion projection.
+    # Withhold the narrow output rather than silently dropping their protection.
+    for record in candidates["records"]:
+        assertion = record["assertions"]
+        if assertion["reservation"] in ("protected", "reserved") or assertion["lineage"] == "retired":
+            blockers.add("narrow_registry_candidate_restriction_unrepresentable")
+        if any(assertion[key] for key in ("aliases", "predecessors", "successors")):
+            blockers.add("narrow_registry_lineage_unrepresentable")
     for record in exclusions["records"]:
         assertion = record["assertions"]
         if assertion["reason"] not in EXCLUSION_REASONS:
@@ -459,15 +475,16 @@ def metadata_report(exclusions, candidates):
                  "layout_id": record["layout_id"], "reason": assertion["reason"],
                  "source": f"custodian:{record['source_id']}:{record['authority_revision']}"}
         gid = record["game_id"]
-        if gid in entries:
-            require(all(entries[gid][key] == entry[key] for key in ("liquipedia_match_id", "layout_id")),
+        identity = (record["namespace"], gid)
+        if gid in entry_namespaces and entry_namespaces[gid] != record["namespace"]:
+            blockers.add("narrow_registry_namespace_unrepresentable")
+        if identity in entries:
+            require(all(entries[identity][key] == entry[key] for key in ("liquipedia_match_id", "layout_id")),
                     "conflicting_historical_identity")
-            if entry_namespaces[gid] != record["namespace"]:
-                blockers.add("narrow_registry_namespace_unrepresentable")
         else:
             # One truthful historical reason suffices for the narrow match block;
             # the richer artifact retains every reservation/exposure record.
-            entries[gid], entry_namespaces[gid] = entry, record["namespace"]
+            entries[identity], entry_namespaces[gid] = entry, record["namespace"]
     if not entries:
         blockers.add("narrow_registry_empty")
     if not blockers:

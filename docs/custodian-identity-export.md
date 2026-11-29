@@ -59,7 +59,9 @@ unknowns, namespace collisions, or explicit alias/succession edges withhold this
 legacy output. These edges lack target game/layout identities required by the
 narrow contract; the exporter does not invent them. They are never
 silently omitted or remapped. The richer projections and report remain usable
-for custody review. Repeated historical records use one truthful historical
+for custody review. Restrictions recorded only in the candidate projection also
+withhold the narrow output rather than being omitted from its exclusions.
+Repeated historical records use one truthful historical
 reason per game in the narrow registry while retaining all history in the richer
 artifacts. Ordinary protected/reserved records adapt with their truthful
 `reserved_evaluation` reason, added to the existing reason enum.

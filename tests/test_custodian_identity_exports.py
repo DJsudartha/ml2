@@ -361,8 +361,11 @@ def test_hashes_do_not_make_extra_payload_fields_valid_metadata(tmp_path):
     assert not (tmp_path / "outputs/validation.json").exists()
 
 
-def test_refresh_with_same_identity_keeps_history_and_produces_usable_narrow_registry(tmp_path):
+@pytest.mark.parametrize("initial_exposure", ["development", "none_declared"])
+def test_refresh_with_same_identity_keeps_history_and_produces_usable_narrow_registry(tmp_path, initial_exposure):
     mapping = setup_source(tmp_path)
+    mapping["sources"][0]["assertions"]["exposure"] = [initial_exposure]
+    write_json(tmp_path / "map.json", mapping)
     assert export(tmp_path).returncode == 0
     mapping.update(authority_revision="r2", previous_authority_sha256=hashlib.sha256(
         (tmp_path / "outputs/bundle/exclusions.json").read_bytes()).hexdigest())
@@ -373,7 +376,7 @@ def test_refresh_with_same_identity_keeps_history_and_produces_usable_narrow_reg
                       "--registry-output", "registry.json")
     assert result.returncode == 0, result.stdout + result.stderr
     assert [r["assertions"]["exposure"] for r in read_bundle(tmp_path, "refresh")["records"]] == [
-        ["development"], ["review"]]
+        [initial_exposure], ["review"]]
     assert len(json.loads((tmp_path / "outputs/registry.json").read_text())["entries"]) == 1
 
 
@@ -460,3 +463,87 @@ def test_refresh_cannot_silently_reassign_a_positional_candidate_identity(tmp_pa
     result = export(tmp_path, "refresh", "--previous-bundle", "outputs/bundle")
     assert result.returncode != 0
     assert "conflicting_historical_identity" in result.stdout
+
+
+@pytest.mark.parametrize("same_match_layout", [True, False])
+def test_namespace_collision_preserves_rich_report_without_narrow_registry(tmp_path, same_match_layout):
+    mapping = setup_source(tmp_path)
+    mapping["contract"]["namespaces"].append("other")
+    payload = json.loads((tmp_path / "source.json").read_text())
+    if not same_match_layout:
+        payload["games"][0]["match_id"] = "other-match"
+    source = {**mapping["sources"][0], "source_id": "other-source", "path": "other.json",
+              "namespace": "other", "sha256": write_json(tmp_path / "other.json", payload)}
+    if not same_match_layout:
+        source["layout_id"] = "other-layout"
+    mapping["sources"].append(source)
+    write_json(tmp_path / "map.json", mapping)
+    assert export(tmp_path).returncode == 0
+    result = validate(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads((tmp_path / "outputs/validation.json").read_text())
+    assert "narrow_registry_namespace_unrepresentable" in report["blockers"]
+    assert report["narrow_registry_available"] is False
+    assert not (tmp_path / "outputs/registry.json").exists()
+
+
+def test_same_namespace_historical_layout_conflict_is_still_rejected(tmp_path):
+    mapping = setup_source(tmp_path)
+    assert export(tmp_path).returncode == 0
+    mapping.update(authority_revision="r2", previous_authority_sha256=hashlib.sha256(
+        (tmp_path / "outputs/bundle/exclusions.json").read_bytes()).hexdigest())
+    mapping["sources"][0]["layout_id"] = "different-layout"
+    write_json(tmp_path / "map.json", mapping)
+    assert export(tmp_path, "refresh", "--previous-bundle", "outputs/bundle").returncode == 0
+    result = validate(tmp_path, "outputs/refresh", "--previous-bundle", "outputs/bundle")
+    assert result.returncode != 0
+    assert "conflicting_historical_identity" in result.stdout
+
+
+@pytest.mark.parametrize("restriction", ["protected", "aliases", "predecessors", "successors"])
+def test_candidate_restrictions_cannot_be_omitted_from_requested_registry(tmp_path, restriction):
+    mapping = setup_source(tmp_path)
+    add_candidate(tmp_path, mapping)
+    assertion = mapping["sources"][1]["assertions"]
+    if restriction == "protected":
+        assertion["reservation"] = "protected"
+    else:
+        assertion[restriction] = [{"namespace": "event", "match_id": "match-1"}]
+        if restriction != "aliases":
+            assertion["lineage"] = "successor" if restriction == "predecessors" else "retired"
+    write_json(tmp_path / "map.json", mapping)
+    assert export(tmp_path).returncode == 0
+    result = validate(tmp_path, "outputs/bundle", "--registry-output", "registry.json")
+    assert result.returncode != 0
+    assert "narrow_registry_unavailable" in result.stdout
+    assert validate(tmp_path).returncode == 0
+    report = json.loads((tmp_path / "outputs/validation.json").read_text())
+    assert report["candidate_dispositions"][0]["blocked"] is True
+    assert "historical_reservation" in report["candidate_dispositions"][0]["reasons"]
+    assert report["narrow_registry_available"] is False
+    assert not (tmp_path / "outputs/registry.json").exists()
+
+
+@pytest.mark.parametrize("candidate_source", [True, False])
+@pytest.mark.parametrize("contradiction", [True, False])
+def test_concurrent_match_exposure_assertions_are_reconciled(tmp_path, candidate_source, contradiction):
+    mapping = setup_source(tmp_path)
+    mapping["sources"][0]["assertions"]["exposure"] = ["none_declared" if contradiction else "development"]
+    if candidate_source:
+        add_candidate(tmp_path, mapping, match="match-1")
+    else:
+        payload = json.loads((tmp_path / "source.json").read_text())
+        payload["games"][0].update(game_id="event::match-1::game2", game_no=2)
+        mapping["sources"].append({**mapping["sources"][0], "source_id": "second-source",
+                                   "path": "second.json", "sha256": write_json(tmp_path / "second.json", payload),
+                                   "assertions": {**mapping["sources"][0]["assertions"]}})
+    mapping["sources"][1]["assertions"]["exposure"] = ["review"]
+    write_json(tmp_path / "map.json", mapping)
+    result = export(tmp_path)
+    if contradiction:
+        assert result.returncode != 0
+        assert "conflicting_exposure" in result.stdout
+        assert not (tmp_path / "outputs/bundle").exists()
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert validate(tmp_path).returncode == 0

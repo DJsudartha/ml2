@@ -15,6 +15,7 @@ EXCLUSION_REASONS = {
     "development",
     "gallery_source",
     "retired_holdout",
+    "reserved_evaluation",
     "smoke_test",
 }
 

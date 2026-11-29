@@ -114,37 +114,50 @@ def test_cli_projects_each_fixed_producer_shape(tmp_path, kind, payload, expecte
     assert CANARY not in result.stdout + result.stderr + json.dumps(output)
 
 
-def test_consistency_source_projects_every_explicitly_declared_layout_without_filtering(tmp_path):
+def test_current_producer_and_legacy_selection_release_equivalent_mixed_layout_identities(tmp_path):
+    from backend.services.data.pick_order_consistency import select_holdout
+
+    # Entirely invented producer inputs: this public seam performs no file/network reads.
+    payload = select_holdout([
+        {"game_id": "synthetic-a", "liquipedia_match_id": "match-a",
+         "pagename": "M7_World_Championship/Knockout", "vod": "https://youtu.be/SYNTHETIC01",
+         "blue_picks": [f"{CANARY}-{i}" for i in range(5)], "red_picks": list("ABCDE")},
+        {"game_id": "synthetic-b", "liquipedia_match_id": "match-b",
+         "pagename": "MPL_Indonesia_Season_18", "vod": "https://youtu.be/SYNTHETIC02",
+         "blue_picks": list("ABCDE"), "red_picks": [f"{CANARY}-{i}" for i in range(5)]},
+    ], {"entries": [], "exclusion_registry_id": "synthetic-registry"}, games_per_layout=1)
+    assert payload["version"] == 2
     mapping = setup_source(tmp_path)
     mapping["contract"]["source_kinds"] = ["consistency_selection"]
     source = mapping["sources"][0]
-    source.update(kind="consistency_selection", layout_ids=["synthetic-layout-a", "synthetic-layout-b"])
+    source.update(kind="consistency_selection", layout_ids=["m7_world_v1", "mpl_id_v1", "unused-permitted"])
     del source["layout_id"]
-    source["sha256"] = write_json(tmp_path / "source.json", {"version": 1, "games": [
-        {"game_id": "synthetic-a", "liquipedia_match_id": "match-a", "layout_id": "synthetic-layout-a",
-         "blue_picks": [CANARY]},
-        {"game_id": "synthetic-b", "liquipedia_match_id": "match-b", "layout_id": "synthetic-layout-b",
-         "red_picks": [CANARY]},
-    ]})
-    write_json(tmp_path / "map.json", mapping)
+    identities = []
+    for version in (1, 2):
+        payload["version"] = version
+        source["sha256"] = write_json(tmp_path / "source.json", payload)
+        write_json(tmp_path / "map.json", mapping)
+        result = export(tmp_path, f"bundle-{version}")
+        assert result.returncode == 0, result.stdout + result.stderr
+        records = read_bundle(tmp_path, f"bundle-{version}")["records"]
+        identities.append([(row["namespace"], row["game_id"], row["match_id"], row["layout_id"], row["pointer"])
+                           for row in records])
+        visible = result.stdout + result.stderr + "".join(
+            path.read_text() for path in (tmp_path / "outputs" / f"bundle-{version}").iterdir())
+        assert CANARY not in visible
+    assert identities == [[("event", "synthetic-a", "match-a", "m7_world_v1", "/games/0"),
+                           ("event", "synthetic-b", "match-b", "mpl_id_v1", "/games/1")]] * 2
 
-    result = export(tmp_path)
 
-    assert result.returncode == 0, result.stdout + result.stderr
-    records = read_bundle(tmp_path)["records"]
-    assert [(row["game_id"], row["layout_id"]) for row in records] == [
-        ("synthetic-a", "synthetic-layout-a"), ("synthetic-b", "synthetic-layout-b")]
-    assert CANARY not in result.stdout + result.stderr + json.dumps(records)
-
-
+@pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize("layout", ["synthetic-undeclared", None])
-def test_consistency_layout_coverage_rejects_the_whole_export_for_uncovered_rows(tmp_path, layout):
+def test_consistency_layout_coverage_rejects_the_whole_export_for_uncovered_rows(tmp_path, layout, version):
     mapping = setup_source(tmp_path)
     mapping["contract"]["source_kinds"] = ["consistency_selection"]
     source = mapping["sources"][0]
     source.update(kind="consistency_selection", layout_ids=["synthetic-layout"])
     del source["layout_id"]
-    source["sha256"] = write_json(tmp_path / "source.json", {"version": 1, "games": [
+    source["sha256"] = write_json(tmp_path / "source.json", {"version": version, "games": [
         {"game_id": "synthetic-covered", "liquipedia_match_id": "match-a", "layout_id": "synthetic-layout"},
         {"game_id": "synthetic-uncovered", "liquipedia_match_id": "match-b", "layout_id": layout},
     ]})
@@ -154,6 +167,35 @@ def test_consistency_layout_coverage_rejects_the_whole_export_for_uncovered_rows
 
     assert result.returncode == 1
     assert json.loads(result.stdout)["failure_codes"] == ["source_shape_mismatch"]
+    assert not (tmp_path / "outputs/bundle").exists()
+
+
+@pytest.mark.parametrize("version", [True, False, 1.0, 2.0, "1", "2", None, 0, 3, [], {}])
+def test_consistency_selection_rejects_noninteger_and_unsupported_versions(tmp_path, version):
+    mapping = setup_source(tmp_path)
+    mapping["contract"]["source_kinds"] = ["consistency_selection"]
+    mapping["sources"][0].update(kind="consistency_selection", sha256=write_json(tmp_path / "source.json", {
+        "version": version, "games": [{"game_id": "synthetic-a", "liquipedia_match_id": "match-a",
+                                      "layout_id": "synthetic-layout", "blue_picks": [CANARY]}]}))
+    write_json(tmp_path / "map.json", mapping)
+    result = export(tmp_path)
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["failure_codes"] == ["source_shape_mismatch"]
+    assert CANARY not in result.stdout + result.stderr
+    assert not (tmp_path / "outputs/bundle").exists()
+
+
+@pytest.mark.parametrize("games", [None, {}, [None], [{"layout_id": "synthetic-layout"}]])
+def test_consistency_version_two_rejects_malformed_game_shapes(tmp_path, games):
+    mapping = setup_source(tmp_path)
+    mapping["contract"]["source_kinds"] = ["consistency_selection"]
+    mapping["sources"][0].update(kind="consistency_selection", sha256=write_json(
+        tmp_path / "source.json", {"version": 2, "games": games, "payload": CANARY}))
+    write_json(tmp_path / "map.json", mapping)
+    result = export(tmp_path)
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["failure_codes"][0] in {"source_shape_mismatch", "invalid_identifier"}
+    assert CANARY not in result.stdout + result.stderr
     assert not (tmp_path / "outputs/bundle").exists()
 
 

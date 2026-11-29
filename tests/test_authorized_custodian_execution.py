@@ -382,6 +382,44 @@ def test_fictional_privileged_projection_preserves_real_origin_and_quarantines_m
     assert str(tmp_path / "sources") not in result.stdout + result.stderr
 
 
+def test_version_two_consistency_fixture_stays_quarantined_without_opening_caller_source(tmp_path):
+    packet = setup_packet(tmp_path)
+    package, mapping = packet[3:]
+    payload = json.loads((ROOT / "tests/fixtures/exporter_isolation/mixed-source.json").read_bytes())
+    payload["version"] = 2
+    payload["games"][0].update(liquipedia_match_id="synthetic-match", layout_id="synthetic-layout")
+    binding = hashlib.sha256((json.dumps(payload, sort_keys=True, indent=2) + "\n").encode()).hexdigest()
+    mapping["contract"]["source_kinds"] = ["consistency_selection"]
+    mapping["sources"][0].update(kind="consistency_selection", sha256=binding)
+    package["mounts"][0]["sha256"] = binding
+    packet = reseal(packet)
+    source = Path(package["source_root"]) / "mixed.json"
+    source.write_bytes(b"WHOLLY_SYNTHETIC_CALLER_FILE_MUST_NOT_BE_OPENED")
+    audit = tmp_path / "source-audit.log"
+    result = run_cli("observe-fixture", "--package", packet[0], "--authorization", packet[1],
+                     "--authorization-sha256", packet[2], audit=audit, watched=[source])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not audit.exists()
+    report = json.loads(result.stdout)
+    assert report["caller_source_bytes_opened"] is False
+    assert report["simulation_only"] is True
+    assert report["runtime_isolation_verified"] is False
+    assert report["real_source_execution_authorized"] is False
+    assert report["narrow_registry_available"] is False
+    assert "partial_quarantine" in report["blockers"]
+    bundle = Path(package["output_root"]) / package["output"]
+    exclusions = json.loads((bundle / "exclusions.json").read_bytes())
+    assert [(row["namespace"], row["game_id"], row["match_id"], row["layout_id"])
+            for row in exclusions["records"]] == [
+        ("synthetic-event", "synthetic-game", "synthetic-match", "synthetic-layout")]
+    assert exclusions["envelope"]["qualification_gate_enabled"] is False
+    assert exclusions["envelope"]["draft_quality_gate_enabled"] is False
+    assert exclusions["envelope"]["custodian_identity_authenticated"] is False
+    assert json.loads((bundle / "candidates.json").read_bytes())["records"] == []
+    assert not (bundle / "registry.json").exists()
+    assert MARKER not in result.stdout + result.stderr + "".join(path.read_text() for path in bundle.iterdir())
+
+
 def test_execution_requires_separately_pinned_authorization_before_any_source_access(tmp_path):
     output = tmp_path / "output"
     output.mkdir()

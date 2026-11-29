@@ -311,6 +311,14 @@ def metadata_result(documents, execution):
     return report, registry
 
 
+def consistency_fixture(raw):
+    """Fixed version-2 variant of the committed synthetic mixed-source fixture."""
+    payload = json.loads(raw)
+    payload["version"] = 2
+    payload["games"][0].update(liquipedia_match_id="synthetic-match", layout_id="synthetic-layout")
+    return identities.encoded(payload)
+
+
 def observe_fixture(args):
     package, package_hash, record, mapping, mapping_hash, acceptance, paths, target = packet(args)
     identities.require(record["basis"] == "fictional_fixture", "fixture_observation_only")
@@ -322,7 +330,8 @@ def observe_fixture(args):
         fixture_root = Path(directory)
         fixture_paths = []
         for source in mapping["sources"]:
-            identities.require(source["kind"] in ("experimental_holdout", "experimental_candidates"), "unsupported_fixture_kind")
+            identities.require(source["kind"] in ("experimental_holdout", "experimental_candidates", "consistency_selection"),
+                               "unsupported_fixture_kind")
             raw = subprocess.run(["git", "show", "HEAD:tests/fixtures/exporter_isolation/mixed-source.json"],
                                  cwd=ROOT, capture_output=True, check=True, timeout=10).stdout
             if source["kind"] == "experimental_candidates":
@@ -330,6 +339,8 @@ def observe_fixture(args):
                 payload["kind"] = "original_candidates_for_review"
                 payload["games"][0].update(game_id="synthetic-candidate-game", match_id="synthetic-candidate-match")
                 raw = identities.encoded(payload)
+            elif source["kind"] == "consistency_selection":
+                raw = consistency_fixture(raw)
             path = identities.bounded_path(fixture_root, source["path"])
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
@@ -627,6 +638,24 @@ def prove_fixture(args, report):
                            report["accepted_contract"]["resolved_historical_records"] == 1 and
                            all((previous_path / name).read_bytes() == raw for name, raw in previous_bytes.items()),
                            "accepted_contract_proof_failed")
+        # Keep the original proof/history cases unchanged; add the public producer's v2 shape.
+        fixture = consistency_fixture(fixture)
+        (source_root / "mixed.json").write_bytes(fixture)
+        original_map.update(currentness="unknown", coverage_gaps=["partial-fixture-scope"],
+                            authority_revision="r1", previous_authority_sha256=None)
+        original_map["contract"].update(authority_owner="unknown", source_kinds=["consistency_selection"])
+        original_map["sources"][0].update(kind="consistency_selection", sha256=identities.digest(fixture))
+        original_map["sources"][0]["assertions"].update(reservation="unknown", exposure=["unknown"],
+                                                        reason="unknown", lineage="unknown")
+        package.update(output="consistency-v2-partial", mode="partial_quarantine",
+                       previous_bundle=None, coverage_acceptance=None)
+        package["mounts"][0]["sha256"] = identities.digest(fixture)
+        report["consistency_v2_fixture_sha256"] = identities.digest(fixture)
+        report["consistency_v2_partial"] = project_authorized(seal(), fixture_proof=True)
+        v2_report = report["consistency_v2_partial"]
+        identities.require(v2_report["runtime_isolation_verified"] is True and
+                           v2_report["narrow_registry_available"] is False and
+                           "partial_quarantine" in v2_report["blockers"], "consistency_v2_quarantine_proof_failed")
     report.update(status="PASS", failure_codes=[])
 
 

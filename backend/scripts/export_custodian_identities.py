@@ -200,7 +200,7 @@ def project(source, payload, revision):
                              source["layout_id"]))
     else:
         if kind == "consistency_selection":
-            require(type(payload.get("version")) is int and payload["version"] == 1, "source_shape_mismatch")
+            require(type(payload.get("version")) is int and payload["version"] in (1, 2), "source_shape_mismatch")
         else:
             expected = ("prediction_free_holdout_cases" if kind == "experimental_holdout"
                         else "original_candidates_for_review")

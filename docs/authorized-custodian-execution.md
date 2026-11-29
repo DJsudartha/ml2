@@ -184,7 +184,7 @@ human signoff; changing or omitting its earlier entries is rejected.
 
 `observe-fixture` accepts fictional records only and never opens caller-named
 privileged source files. It substitutes the committed synthetic holdout fixture,
-or its closed candidate variant with fixed kind/game/match identifiers, into an
+or its closed candidate/version-2 consistency variant with fixed identity fields, into an
 owned temporary directory. No caller payload values enter either variant.
 Its output is always simulation-only and
 does not establish runtime isolation. `_project` and `_validate` are worker protocol
@@ -194,7 +194,9 @@ worker observations and the supervisor's current execution context.
 `prove-fixture --output /existing/private/parent/new-proof.json` runs the complete
 supervisor on Linux using physically synthetic inputs and fictional records. It
 exercises partial quarantine, rejected source drift, the accepted-contract branch,
-and denied canary reads with intentionally unsafe exporter/validator controls. The
+and denied canary reads with intentionally unsafe exporter/validator controls.
+It additionally projects a fixed version-2 consistency-selection variant into
+partial quarantine, without replacing the original fixture/history checks. The
 existing exporter CI job runs this check. Missing Linux/Docker support returns
 nonzero `NOT_PROVEN`; host observations are never a successful proof substitute.
 Logical real-origin metadata in these fixtures exercises the privileged input class;

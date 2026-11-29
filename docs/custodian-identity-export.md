@@ -7,7 +7,7 @@ is a phase guard, not proof that bytes are synthetic or an isolation mechanism.
 Do not point this command at real protected sources under the present approval.
 
 The approved cadence is initial and material source-authority/coverage contract
-review by bheau, followed by automatic validated versioned refreshes within the
+review by the custodian, followed by automatic validated versioned refreshes within the
 unchanged approved contract. There is no weekly manual signoff. This approval
 does not supply an actual authoritative inventory, real coverage acceptance, or
 permission to execute against protected inputs. Those require a separate
@@ -192,7 +192,7 @@ a legacy registry. No unseen supersession or missing historical revision can be
 detected from a supplied chain alone.
 
 All authority and acceptance fields are custodian **declarations**. Schemas,
-hashes, byte integrity and fixture tests cannot authenticate bheau, establish
+hashes, byte integrity and fixture tests cannot authenticate the custodian, establish
 actual/global completeness, prove historical independence, or grant release.
 Fresh agents, filtered stdout, and the separate synthetic selector proof do not
 prove an exporter runtime boundary. No signing system, hosting, scheduler, real

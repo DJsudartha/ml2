@@ -449,6 +449,202 @@ def test_public_scenario_preflight_reports_family_dependence_without_release_rea
         assert (tmp_path / name).read_bytes() == raw
 
 
+def professional_prefix_bundle(root, *, declared=False):
+    # Fabricated identities exercise the CLI; no professional draft evidence is loaded.
+    if declared:
+        manifest, charter, _, scenarios = declared_bundle(root)
+        sign_declared(root, manifest, charter, scenarios)
+    else:
+        manifest, charter, scenarios = scenario_bundle(root)
+    scenarios["kind"] = "professional_draft_prefix_scenario_set"
+    scenarios["scenario_type"] = "professional_draft_prefix"
+    scenarios["synthetic"] = True
+    for row in scenarios["scenarios"]:
+        row["context_preparation"] = "machine_prepared"
+        row["context_review"] = {"status": "unrecorded", "record": None}
+        row["source"] = {
+            "namespace": "PRIVATE_SYNTHETIC_LEAGUE", "canonical_match_id": "PRIVATE_SYNTHETIC_MATCH",
+            "canonical_game_id": "PRIVATE_SYNTHETIC_GAME", "aliases": [],
+            "record_id": "PRIVATE_SYNTHETIC_SOURCE", "sha256": "3" * 64,
+        }
+    manifest["artifacts"]["scenarios"] = artifact(root, "scenarios.json", scenarios)
+    return manifest, charter, scenarios
+
+
+def test_professional_prefix_preflight_preserves_machine_origin_without_quality_claim(tmp_path):
+    manifest, _, _ = professional_prefix_bundle(tmp_path)
+    result, report = run_replay(tmp_path, manifest, preflight=True)
+    assert result.returncode == 0, result.stderr or result.stdout
+    verification = report["verification"]
+    assert verification["scenario_type"] == "professional_draft_prefix"
+    assert verification["provenance"] == {
+        "source_matches": 1, "source_games": 1, "machine_prepared_contexts": 2,
+        "human_prepared_contexts": 0, "source_match_split_disjoint": True,
+        "source_identity_authority_verified": False, "professional_source_verified": False,
+        "declared_aliases": 0, "context_reviews": {"unrecorded": 2, "reviewed_as_presented": 0,
+                                                    "accepted": 0, "rejected": 0},
+        "expert_review_authenticated": False, "payload_legality_checked": False,
+        "source_historical_patch_verified": False,
+        "judgment_basis": "charter_reference_only", "context_judgments_evaluated": False,
+    }
+    assert verification["synthetic"] is True
+    assert verification["source_evidence_bytes_checked"] is False
+    assert verification["evaluation_performed"] is False
+    assert verification["release_gate"]["enabled"] is False
+    assert "professional_source_evidence_unverified" in verification["release_gate"]["reasons"]
+    assert "PRIVATE_" not in json.dumps(report) + result.stdout + result.stderr
+
+
+def test_professional_prefix_groups_different_games_of_one_match_across_splits(tmp_path):
+    manifest, _, scenarios = professional_prefix_bundle(tmp_path)
+    variant = scenarios["scenarios"][1]
+    variant["base_family_id"] = "different-family"
+    variant["source"]["canonical_game_id"] = "PRIVATE_OTHER_GAME"
+    variant["split"] = "locked_evaluation"
+    manifest["artifacts"]["scenarios"] = artifact(tmp_path, "scenarios.json", scenarios)
+    result, report = run_replay(tmp_path, manifest, preflight=True)
+    assert result.returncode == 1
+    assert report["verification"]["failure"]["code"] == "source_match_split_leakage"
+    assert report["verification"]["release_gate"]["enabled"] is False
+
+
+def test_professional_prefix_rejects_conflicting_declared_alias_mapping(tmp_path):
+    manifest, _, scenarios = professional_prefix_bundle(tmp_path)
+    alias = {"namespace": "PRIVATE_ALIAS_NAMESPACE", "match_id": "PRIVATE_ALIAS_MATCH",
+             "game_id": "PRIVATE_ALIAS_GAME", "record_id": "PRIVATE_ALIAS_RECORD", "sha256": "4" * 64}
+    scenarios["scenarios"][0]["source"]["aliases"] = [alias]
+    other = scenarios["scenarios"][1]
+    other["base_family_id"] = "different-family"
+    other["source"]["canonical_match_id"] = "PRIVATE_OTHER_MATCH"
+    other["source"]["aliases"] = [alias]
+    manifest["artifacts"]["scenarios"] = artifact(tmp_path, "scenarios.json", scenarios)
+    result, report = run_replay(tmp_path, manifest, preflight=True)
+    assert result.returncode == 1
+    assert report["verification"]["failure"]["code"] == "source_identity_mapping_conflict"
+    assert "PRIVATE_" not in json.dumps(report) + result.stdout + result.stderr
+
+
+def test_professional_prefix_cannot_declare_review_without_reviewer_ownership(tmp_path):
+    manifest, _, scenarios = professional_prefix_bundle(tmp_path)
+    row = scenarios["scenarios"][1]
+    row["context_review"] = {"status": "accepted", "record": {"record_id": "PRIVATE_REVIEW", "sha256": "5" * 64}}
+    manifest["artifacts"]["scenarios"] = artifact(tmp_path, "scenarios.json", scenarios)
+    result, report = run_replay(tmp_path, manifest, preflight=True)
+    assert result.returncode == 1
+    assert report["verification"]["failure"]["code"] == "context_review_invalid"
+
+
+def test_professional_prefix_declared_context_adoption_never_certifies_historical_patch(tmp_path):
+    manifest, _, scenarios = professional_prefix_bundle(tmp_path, declared=True)
+    # These remain fabricated test records even when exercising the real-input declaration.
+    manifest["synthetic"] = scenarios["synthetic"] = False
+    row = scenarios["scenarios"][0]
+    row["context_review"] = {"status": "accepted", "record": {"record_id": "PRIVATE_REVIEW", "sha256": "5" * 64}}
+    row["source"]["aliases"] = [{"namespace": "PRIVATE_ALIAS_NAMESPACE", "match_id": "PRIVATE_ALIAS_MATCH",
+                                "game_id": "PRIVATE_ALIAS_GAME", "record_id": "PRIVATE_ALIAS_RECORD",
+                                "sha256": "4" * 64}]
+    manifest["artifacts"]["scenarios"] = artifact(tmp_path, "scenarios.json", scenarios)
+    result, report = run_replay(tmp_path, manifest, preflight=True)
+    assert result.returncode == 0, result.stderr or result.stdout
+    verification = report["verification"]
+    assert verification["provenance"]["context_reviews"]["accepted"] == 1
+    assert verification["provenance"]["declared_aliases"] == 1
+    assert verification["provenance"]["judgment_basis"] == "declared_nonhistorical_charter"
+    assert verification["provenance"]["source_historical_patch_verified"] is False
+    assert verification["provenance"]["expert_review_authenticated"] is False
+    assert verification["counts"]["same_author_judgments"] == 1
+    assert verification["evaluation_performed"] is False
+    assert verification["release_gate"] == {"enabled": False, "reasons": [
+        "scenario_evaluation_policy_unresolved", "professional_source_evidence_unverified"]}
+    assert "PRIVATE_" not in json.dumps(report) + result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("malformation,code", [
+    ("missing_namespace", "professional_source_invalid"),
+    ("blank_namespace", "professional_source_invalid"),
+    ("missing_hash", "professional_source_invalid"),
+    ("source_payload", "professional_source_invalid"),
+    ("row_payload", "scenario_schema_unsupported"),
+    ("synthetic_mismatch", "provenance_mismatch"),
+    ("family_source_mismatch", "family_source_mismatch"),
+    ("alias_match_conflict", "source_identity_mapping_conflict"),
+    ("missing_review_record", "context_review_invalid"),
+])
+def test_professional_prefix_rejects_ambiguous_or_payload_bearing_metadata(tmp_path, malformation, code):
+    manifest, _, scenarios = professional_prefix_bundle(tmp_path)
+    row = scenarios["scenarios"][0]
+    if malformation == "missing_namespace":
+        row["source"].pop("namespace")
+    elif malformation == "blank_namespace":
+        row["source"]["namespace"] = " "
+    elif malformation == "missing_hash":
+        row["source"].pop("sha256")
+    elif malformation == "source_payload":
+        row["source"]["picks"] = ["PRIVATE_HERO"]
+    elif malformation == "row_payload":
+        row["recommendations"] = ["PRIVATE_HERO"]
+    elif malformation == "synthetic_mismatch":
+        scenarios["synthetic"] = False
+    elif malformation == "family_source_mismatch":
+        row["source"]["canonical_game_id"] = "PRIVATE_DIFFERENT_GAME"
+    elif malformation == "alias_match_conflict":
+        # A namespace/match alias cannot identify different canonical matches through different games.
+        for index, current in enumerate(scenarios["scenarios"]):
+            current["base_family_id"] = f"family-{index}"
+            current["source"]["canonical_match_id"] = f"PRIVATE_MATCH_{index}"
+            current["source"]["aliases"] = [{"namespace": "PRIVATE_ALIAS_NAMESPACE",
+                "match_id": "PRIVATE_ALIAS_MATCH", "game_id": f"PRIVATE_GAME_{index}",
+                "record_id": "PRIVATE_ALIAS_RECORD", "sha256": "4" * 64}]
+    else:
+        row["context_review"]["status"] = "accepted"
+    manifest["artifacts"]["scenarios"] = artifact(tmp_path, "scenarios.json", scenarios)
+    result, report = run_replay(tmp_path, manifest, preflight=True)
+    assert result.returncode == 1
+    assert report["verification"]["failure"]["code"] == code
+    assert report["verification"]["release_gate"]["enabled"] is False
+    assert "PRIVATE_" not in json.dumps(report) + result.stdout + result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_professional_prefix_never_opens_source_alias_or_review_records(tmp_path):
+    manifest, _, scenarios = professional_prefix_bundle(tmp_path)
+    forbidden = tmp_path / "PRIVATE_SOURCE_ALIAS_REVIEW.json"
+    forbidden.write_bytes(b"PRIVATE_UNOPENED_SOURCE_ALIAS_REVIEW")
+    row = scenarios["scenarios"][0]
+    binding = {"record_id": forbidden.name, "sha256": "5" * 64}
+    row["context_review"] = {"status": "reviewed_as_presented", "record": binding}
+    row["source"].update(binding)
+    row["source"]["aliases"] = [{"namespace": "PRIVATE_ALIAS_NAMESPACE", "match_id": "PRIVATE_ALIAS_MATCH",
+                                "game_id": "PRIVATE_ALIAS_GAME", **binding}]
+    manifest["artifacts"]["scenarios"] = artifact(tmp_path, "scenarios.json", scenarios)
+    reference = artifact(tmp_path, "manifest.json", manifest)
+    guard = """
+import os, pathlib, runpy, sys
+forbidden = pathlib.Path(sys.argv[1]).resolve()
+def audit(event, args):
+    if event == 'open' and isinstance(args[0], (str, bytes)):
+        candidate = pathlib.Path(os.fsdecode(args[0]))
+        if candidate.name == forbidden.name:
+            raise RuntimeError('prohibited evidence record access')
+sys.addaudithook(audit)
+sys.argv = ['replay_draft_quality_policy', *sys.argv[2:]]
+runpy.run_module('backend.scripts.replay_draft_quality_policy', run_name='__main__')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", guard, str(forbidden), "--preflight",
+         "--manifest", str(tmp_path / "manifest.json"), "--manifest-sha256", reference["sha256"],
+         "--output", "report.json"], cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    verification = json.loads((tmp_path / "report.json").read_text())["verification"]
+    assert verification["source_evidence_bytes_checked"] is False
+    assert verification["provenance"]["context_reviews"]["reviewed_as_presented"] == 1
+    assert verification["provenance"]["expert_review_authenticated"] is False
+    assert verification["release_gate"]["enabled"] is False
+    assert "PRIVATE_" not in json.dumps(verification) + result.stdout + result.stderr
+    assert forbidden.read_bytes() == b"PRIVATE_UNOPENED_SOURCE_ALIAS_REVIEW"
+
+
 def test_scenario_preflight_requires_expert_signoff_binding_without_echoing_charter(tmp_path):
     manifest, charter, _ = scenario_bundle(tmp_path)
     charter.pop("expert_signoff_record")

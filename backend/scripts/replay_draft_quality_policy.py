@@ -528,6 +528,63 @@ def charter_preflight(charter_path, expected):
                 ["scenario_preflight_not_performed", "scenario_evaluation_policy_unresolved"]}}
 
 
+def professional_prefix_provenance(rows):
+    matches, games, families, aliases, alias_matches = {}, set(), {}, {}, {}
+    preparations = {"machine_prepared": 0, "human_prepared": 0}
+    reviews = dict.fromkeys(("unrecorded", "reviewed_as_presented", "accepted", "rejected"), 0)
+    alias_count = 0
+    for row in rows:
+        require(row["context_preparation"] in preparations, "context_preparation_invalid")
+        preparations[row["context_preparation"]] += 1
+        review = row["context_review"]
+        require(isinstance(review, dict) and set(review) == {"status", "record"}
+                and review["status"] in reviews, "context_review_invalid")
+        reviews[review["status"]] += 1
+        if review["status"] == "unrecorded":
+            require(review["record"] is None, "context_review_invalid")
+        else:
+            record = review["record"]
+            require(row["judgment_author_id"] is not None
+                    and isinstance(record, dict) and set(record) == {"record_id", "sha256"}
+                    and text(record["record_id"]).strip() and is_hash(record["sha256"]), "context_review_invalid")
+        source = row["source"]
+        require(isinstance(source, dict) and set(source) == {
+            "namespace", "canonical_match_id", "canonical_game_id", "aliases", "record_id", "sha256"},
+            "professional_source_invalid")
+        require(all(text(source[key]).strip() for key in
+                    ("namespace", "canonical_match_id", "canonical_game_id", "record_id"))
+                and is_hash(source["sha256"]), "professional_source_invalid")
+        match = (source["namespace"], source["canonical_match_id"])
+        game = (*match, source["canonical_game_id"])
+        require(matches.get(match, row["split"]) == row["split"], "source_match_split_leakage")
+        matches[match] = row["split"]
+        games.add(game)
+        family = row["base_family_id"]
+        require(families.get(family, game) == game, "family_source_mismatch")
+        families[family] = game
+        require(isinstance(source["aliases"], list), "professional_source_invalid")
+        identities = [game]
+        for alias in source["aliases"]:
+            require(isinstance(alias, dict) and set(alias) == {
+                "namespace", "match_id", "game_id", "record_id", "sha256"}, "professional_source_invalid")
+            require(all(text(alias[key]).strip() for key in ("namespace", "match_id", "game_id", "record_id"))
+                    and is_hash(alias["sha256"]), "professional_source_invalid")
+            identities.append((alias["namespace"], alias["match_id"], alias["game_id"]))
+        require(len(identities) == len(set(identities)), "source_identity_mapping_conflict")
+        alias_count += len(source["aliases"])
+        for identity in identities:
+            require(aliases.get(identity, game) == game and alias_matches.get(identity[:2], match) == match,
+                    "source_identity_mapping_conflict")
+            aliases[identity], alias_matches[identity[:2]] = game, match
+    return {"source_matches": len(matches), "source_games": len(games),
+            "machine_prepared_contexts": preparations["machine_prepared"],
+            "human_prepared_contexts": preparations["human_prepared"], "declared_aliases": alias_count,
+            "context_reviews": reviews, "source_match_split_disjoint": True,
+            "source_identity_authority_verified": False, "professional_source_verified": False,
+            "expert_review_authenticated": False, "payload_legality_checked": False,
+            "source_historical_patch_verified": False}
+
+
 def scenario_preflight(manifest_path, expected):
     root = resolve_path(manifest_path, strict=True).parent
     manifest = read_json(manifest_path, expected)
@@ -564,18 +621,25 @@ def scenario_preflight(manifest_path, expected):
             require(text(reference["record_id"]).strip(), "evidence_binding_missing")
             require(is_hash(reference["sha256"]), "evidence_binding_missing")
     scenarios = read_artifact(root, refs, "scenarios", checked)
-    header(scenarios, "authored_draft_scenario_set")
-    require(set(scenarios) == {"schema_version", "kind", "version", "scenario_type", "charter_sha256", "scenarios"},
+    professional = isinstance(scenarios, dict) and scenarios.get("kind") == "professional_draft_prefix_scenario_set"
+    header(scenarios, "professional_draft_prefix_scenario_set" if professional else "authored_draft_scenario_set")
+    fields = {"schema_version", "kind", "version", "scenario_type", "charter_sha256", "scenarios"}
+    require(set(scenarios) == fields | ({"synthetic"} if professional else set()),
             "scenario_schema_unsupported")
-    expected_type = "synthetic_software_fixture" if manifest["synthetic"] else "expert_authored_nonhistorical"
+    expected_type = ("professional_draft_prefix" if professional else
+                     "synthetic_software_fixture" if manifest["synthetic"] else "expert_authored_nonhistorical")
+    if professional:
+        require(type(scenarios["synthetic"]) is bool and scenarios["synthetic"] == manifest["synthetic"],
+                "provenance_mismatch")
     require(scenarios["scenario_type"] == expected_type, "scenario_type_mismatch")
     require(scenarios["charter_sha256"] == checked["charter"], "charter_lineage_mismatch")
     require(isinstance(scenarios["scenarios"], list) and scenarios["scenarios"], "scenario_identity_invalid")
     identities, authors, families = set(), set(), {}
     same_author, unknown_author = 0, 0
     for row in scenarios["scenarios"]:
-        require(isinstance(row, dict) and set(row) == {
-            "scenario_id", "author_id", "base_family_id", "split", "judgment_author_id"},
+        fields = {"scenario_id", "author_id", "base_family_id", "split", "judgment_author_id"}
+        require(isinstance(row, dict) and set(row) == fields | (
+            {"context_preparation", "context_review", "source"} if professional else set()),
             "scenario_schema_unsupported")
         scenario_id, author_id, family_id = (text(row[key]) for key in
                                               ("scenario_id", "author_id", "base_family_id"))
@@ -600,9 +664,13 @@ def scenario_preflight(manifest_path, expected):
                    "same_author_judgments": same_author, "undeclared_judgment_authors": unknown_author},
         "dependence": {"same_author_judgments_permitted": True, "family_split_disjoint": True,
                        "evaluation_unit": "unresolved_scenario_family_policy", "author_effects": "not_evaluated"},
+        **({"provenance": {**professional_prefix_provenance(scenarios["scenarios"]),
+                           "judgment_basis": "declared_nonhistorical_charter" if declared else "charter_reference_only",
+                           "context_judgments_evaluated": False}} if professional else {}),
         "metadata_validated": True, "source_evidence_bytes_checked": False, "evaluation_performed": False,
         "activation": "not_attempted", "release_gate": {"enabled": False, "reasons":
-            ["scenario_evaluation_policy_unresolved"] + (["synthetic_evidence"] if manifest["synthetic"] else [])},
+            ["scenario_evaluation_policy_unresolved"] + (["synthetic_evidence"] if manifest["synthetic"] else [])
+            + (["professional_source_evidence_unverified"] if professional else [])},
     }
 
 

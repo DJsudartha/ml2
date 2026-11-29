@@ -94,6 +94,73 @@ CLI success cannot authenticate an expert, establish honest access history, prov
 unrecorded access absent, verify eligibility/disables, or satisfy issue #79's real
 benchmark and policy-approval acceptance criteria.
 
+### Professional-prefix provenance metadata
+
+The existing `--preflight` command also accepts a scenario artifact of kind
+`professional_draft_prefix_scenario_set`, schema version 1. This is a separate,
+metadata-only form for contexts derived from professional league draft prefixes;
+it does not relabel a machine-prepared context as expert-authored. The original
+`authored_draft_scenario_set` contract remains unchanged.
+
+The set has exactly `schema_version`, `kind`, `version`, `scenario_type`,
+`charter_sha256`, `synthetic`, and `scenarios`. Its `scenario_type` is
+`professional_draft_prefix`; its boolean `synthetic` must match the manifest.
+Public tests fabricate all identities and review records. They provide no actual
+professional contexts or judgments.
+
+Each scenario retains the original `scenario_id`, `author_id`, `base_family_id`,
+`split`, and `judgment_author_id` fields, with exactly these additional fields:
+
+| Field | Metadata contract |
+| --- | --- |
+| `context_preparation` | `machine_prepared` or `human_prepared`; the preparer's identity remains in `author_id` |
+| `context_review` | Exactly `status` and `record`; status is `unrecorded`, `reviewed_as_presented`, `accepted`, or `rejected` |
+| `source` | Exactly `namespace`, `canonical_match_id`, `canonical_game_id`, `record_id`, `sha256`, and `aliases` |
+
+An unrecorded context review has a null record. Other statuses require a declared
+`judgment_author_id` and a record containing exactly a nonblank `record_id` and a
+SHA-256. These are declarations of review provenance, not verified acceptance or
+option judgments. Naming a future judgment owner does not itself declare a review.
+The preparer may also be the reviewer; the existing dependence counts disclose this.
+Review as presented is distinct from acceptance. No option judgments, draft payload,
+recommendations, review text, or inferred timestamps are accepted in this form.
+
+Source namespace and canonical match/game IDs must be nonblank, explicit,
+unambiguous identifiers supplied by the source contract. `record_id` and `sha256`
+bind the declared source record. `aliases` is an explicit list, possibly empty;
+each entry has exactly `namespace`, `match_id`, `game_id`, `record_id`, and
+`sha256`. Alias evidence references are retained without opening them. No alias is
+invented from names, normalized strings, game numbers, or similar-looking IDs.
+Duplicate aliases, conflicting game mappings, and alias match mappings to different
+canonical matches are rejected. These consistency checks cannot prove that a
+supplied mapping is true or complete.
+
+Every base family must refer to one canonical source game and stay in one split.
+All contexts from the same canonical source match, including different games and
+different base families, must also stay in one split. Identities are qualified by
+namespace. This command is not a candidate selector or exclusion-authority checker:
+valid current identity-only exclusion authority, clearance and a frozen selection
+must be established before opening actual professional source payloads.
+
+A professional prefix can be proposed under the accepted declared nonhistorical
+benchmark charter. This changes context provenance, not the judgment basis or
+acceptance of unseen contexts. Reports identify that basis as
+`declared_nonhistorical_charter`; other charter references report
+`charter_reference_only`. Neither establishes the source match's historical patch,
+eligibility or disables. Unsupported heroes, rules or prefixes must remain
+unscoreable; they must not be rewritten to fit the charter. Historical evaluation
+still requires its separate verified evidence and the historical replay contract.
+
+Reports add aggregate source match/game counts, declared alias occurrences, preparation
+counts and review-status counts. No source, author, reviewer, alias or scenario IDs
+are emitted. `professional_source_verified`, `source_identity_authority_verified`,
+`source_historical_patch_verified`, `payload_legality_checked`,
+`expert_review_authenticated`, and `context_judgments_evaluated` are explicitly false.
+Source, alias and review references are never opened. Every report keeps evaluation
+unperformed and the release gate disabled, including a declared accepted review.
+`professional_source_evidence_unverified` remains an explicit blocker. No numerical
+policy, sample floor, statistical unit or uncertainty method is approved by preflight.
+
 ## Frozen artifacts and trust
 
 ### Declared nonhistorical charter form

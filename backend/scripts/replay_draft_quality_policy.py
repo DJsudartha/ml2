@@ -112,15 +112,25 @@ def option(heroes, size):
     return normalized
 
 
-def validate_policy(policy):
+def validate_policy(policy, *, professional=False):
     header(policy, "recommendation_quality_policy")
-    require(policy.get("metric_version") == "match_certified_option_precision_v1", "metric_version_mismatch")
+    if professional:
+        undefined = [key for key in ("metric_version", "pair_scoring") if policy.get(key) is None]
+        if undefined:
+            return undefined
+    require(policy.get("metric_version") == ("source_match_certified_option_precision_v1" if professional else
+                                             "match_certified_option_precision_v1"), "metric_version_mismatch")
     require(policy.get("pair_scoring") == "unordered_exact_option_v1", "metric_version_mismatch")
-    missing = [key for key in (*NUMBERS, "required_strata") if key not in policy]
+    required = (*NUMBERS, "required_strata", *(("statistical_unit", "uncertainty_method") if professional else ()))
+    missing = [key for key in required if key not in policy or (professional and policy[key] is None)]
     if missing:
         return missing
+    if professional:
+        require(policy["statistical_unit"] == "source_match"
+                and policy["uncertainty_method"] == "paired_source_match_cluster_percentile_bootstrap_v1",
+                "unsupported_statistical_policy")
     allowed = {"stage": set(STAGES), "side": {"blue", "red"},
-               "patch_evidence": {"verified", "patch_neutral", "unknown"},
+               "patch_evidence": {"declared_nonhistorical"} if professional else {"verified", "patch_neutral", "unknown"},
                "coverage": {"supported", "limited", "fallback"}}
     require(isinstance(policy["required_strata"], dict) and set(policy["required_strata"]) == set(STRATA),
             "policy_invalid")
@@ -287,6 +297,8 @@ def evaluate_group(cases, outputs, policy, minimum):
 def replay(manifest_path, expected):
     root = resolve_path(manifest_path, strict=True).parent
     manifest = read_json(manifest_path, expected)
+    if isinstance(manifest, dict) and manifest.get("kind") == "professional_prefix_quality_manifest":
+        return professional_quality_replay(root, manifest, expected)
     header(manifest, "draft_quality_manifest")
     require(type(manifest.get("synthetic")) is bool)
     synthetic = manifest["synthetic"]
@@ -583,6 +595,205 @@ def professional_prefix_provenance(rows):
             "source_identity_authority_verified": False, "professional_source_verified": False,
             "expert_review_authenticated": False, "payload_legality_checked": False,
             "source_historical_patch_verified": False}
+
+
+def professional_quality_replay(root, manifest, expected):
+    header(manifest, "professional_prefix_quality_manifest")
+    require(set(manifest) == {"schema_version", "kind", "version", "synthetic", "selection", "freeze", "artifacts"})
+    require(type(manifest["synthetic"]) is bool)
+    synthetic, refs, checked = manifest["synthetic"], manifest["artifacts"], {"manifest": expected}
+    require(isinstance(refs, dict) and {"scenario_manifest", "policy", "benchmark"} <= set(refs)
+            and set(refs) <= {"scenario_manifest", "policy", "benchmark", "approval", "replay"})
+    require(isinstance(manifest["selection"], list) and manifest["selection"], "selection_mismatch")
+    selected = {}
+    for identity in manifest["selection"]:
+        require(isinstance(identity, dict) and set(identity) == {
+            "case_id", "source_namespace", "source_match_id", "source_game_id"}, "selection_mismatch")
+        case_id = text(identity["case_id"])
+        require(case_id not in selected, "selection_mismatch")
+        selected[case_id] = tuple(text(identity[key]) for key in
+                                 ("source_namespace", "source_match_id", "source_game_id"))
+        require(all(value.strip() for value in selected[case_id]), "selection_mismatch")
+    policy = read_artifact(root, refs, "policy", checked)
+    missing = validate_policy(policy, professional=True)
+    base = {"kind": "recommendation_quality_policy_report", "lineage": checked, "synthetic": synthetic,
+            "policy_version": policy["version"], "metric_version": policy.get("metric_version"),
+            "pair_scoring": policy.get("pair_scoring"), "evaluation_basis": "declared_nonhistorical_professional_prefix",
+            "source_historical_patch_verified": False, "source_evidence_bytes_checked": False,
+            "activation": "not_attempted", "scope": "recommendation_quality_only",
+            "statistical_assumptions": {"source_match_dependence": "preserved",
+                "between_source_matches_independence": "requires_external_evidence",
+                "author_reviewer_effects": "not_removed_by_source_match_clustering",
+                "unseen_rare_failures": "not_ruled_out_by_degenerate_bootstrap"}}
+
+    def disabled(reasons, **extra):
+        return {**base, **extra, "status": "disabled", "replay_bytes_checked": False,
+                "release_gate": {"enabled": False, "reasons": sorted(set(reasons))}}
+
+    def evaluate_source_matches(group, outputs, minimum):
+        metrics, comparison, failures = evaluate_group(group, outputs, policy, minimum)
+        for arm in metrics.values():
+            arm["source_match_count"] = arm.pop("match_count")
+        comparison["paired_source_match_difference"] = comparison.pop("paired_match_difference")
+        failures = ["insufficient_source_matches" if reason == "insufficient_independent_matches" else reason
+                    for reason in failures]
+        return metrics, comparison, failures
+
+    if missing:
+        return disabled(["professional_policy_incomplete"], missing_policy_fields=missing)
+    preflight_ref = refs["scenario_manifest"]
+    preflight = read_artifact(root, refs, "scenario_manifest", checked)
+    preflight_path = local_path(root, preflight_ref["path"], must_exist=True)
+    metadata = scenario_preflight(preflight_path, preflight_ref["sha256"])
+    require(preflight["synthetic"] == synthetic, "provenance_mismatch")
+    if metadata["status"] != "validated":
+        return disabled(["scenario_metadata_not_accepted"])
+    require(metadata.get("scenario_type") == "professional_draft_prefix"
+            and metadata.get("charter_scope") == "declared_nonhistorical"
+            and metadata.get("approval_structurally_validated") is True, "professional_charter_required")
+    base["provenance"] = metadata["provenance"]
+    preflight_root = preflight_path.parent
+    scenarios = read_artifact(preflight_root, preflight["artifacts"], "scenarios", checked)
+    rows = {row["scenario_id"]: row for row in scenarios["scenarios"]}
+    require(set(rows) == set(selected), "selection_mismatch")
+    for case_id, row in rows.items():
+        source = row["source"]
+        require(selected[case_id] == (source["namespace"], source["canonical_match_id"], source["canonical_game_id"]),
+                "selection_mismatch")
+    charter = read_artifact(preflight_root, preflight["artifacts"], "charter", checked)
+    declaration = read_artifact(preflight_root, charter, "declaration", checked)
+    universe = read_artifact(preflight_root, declaration, "hero_universe", checked)
+    eligible = set(universe["proposed_allowed_heroes"]) - set(declaration["benchmark_exclusions"])
+    benchmark = read_artifact(root, refs, "benchmark", checked)
+    header(benchmark, "expert_reviewed_professional_prefix_benchmark")
+    require(set(benchmark) == {"schema_version", "kind", "version", "synthetic", "scenario_manifest_sha256",
+                              "charter_sha256", "judgment_basis", "cases"})
+    require(type(benchmark["synthetic"]) is bool and benchmark["synthetic"] == synthetic, "provenance_mismatch")
+    require(benchmark["scenario_manifest_sha256"] == checked["scenario_manifest"]
+            and benchmark["charter_sha256"] == checked["charter"]
+            and benchmark["judgment_basis"] == "declared_nonhistorical_charter", "benchmark_lineage_mismatch")
+    require(isinstance(benchmark["cases"], list))
+    cases, review_days, reasons, unmet = {}, [], [], 0
+    for case in benchmark["cases"]:
+        require(isinstance(case, dict) and set(case) == {"case_id", "stage", "side", "coverage", "unavailable_heroes",
+            "context_acceptance_record_sha256", "accepted_assumptions", "review_record_sha256", "reviewed_on",
+            "candidate_result_exposure", "judgment_assistance", "options"}, "professional_case_invalid")
+        case_id = text(case["case_id"])
+        require(case_id in selected and case_id not in cases, "selection_mismatch")
+        row = rows[case_id]
+        if row["context_review"]["status"] != "accepted":
+            reasons.append("context_not_accepted")
+        else:
+            require(case["context_acceptance_record_sha256"] == row["context_review"]["record"]["sha256"],
+                    "context_acceptance_lineage_mismatch")
+        if row["split"] != "locked_evaluation":
+            reasons.append("development_context_not_independent")
+        require(case["stage"] in STAGES and case["side"] == STAGES[case["stage"]][0])
+        require(case["coverage"] in ("supported", "limited", "fallback"))
+        require(case["candidate_result_exposure"] in ("none", "disclosed", "unknown")
+                and case["judgment_assistance"] in ("none", "candidate_outputs", "unknown"))
+        if case["candidate_result_exposure"] != "none" or case["judgment_assistance"] != "none":
+            reasons.append("candidate_assisted_or_exposed_judgment")
+        if not is_hash(case["review_record_sha256"]) or case["reviewed_on"] is None:
+            reasons.append("expert_review_evidence_missing")
+        if case["reviewed_on"] is not None:
+            review_days.append(day(case["reviewed_on"]))
+        for field in ("accepted_assumptions", "unavailable_heroes"):
+            require(isinstance(case[field], list) and all(text(value).strip() for value in case[field])
+                    and len(case[field]) == len(set(case[field])), "professional_case_invalid")
+        require(set(case["unavailable_heroes"]) <= eligible, "context_hero_outside_charter")
+        available, options, seen = eligible - set(case["unavailable_heroes"]), [], set()
+        require(len(available) >= STAGES[case["stage"]][1], "legality_universe_invalid")
+        require(isinstance(case["options"], list))
+        for judged in case["options"]:
+            require(isinstance(judged, dict) and set(judged) == {
+                "heroes", "judgment", "composition", "required_assumptions"}, "professional_case_invalid")
+            heroes = option(judged["heroes"], STAGES[case["stage"]][1])
+            require(heroes not in seen, "professional_case_invalid")
+            seen.add(heroes)
+            require(judged["judgment"] in ("acceptable", "unacceptable", "unjudged")
+                    and judged["composition"] in ("pass", "fail", "unjudged"))
+            assumptions = judged["required_assumptions"]
+            require(isinstance(assumptions, list) and all(text(value).strip() for value in assumptions)
+                    and len(assumptions) == len(set(assumptions)), "professional_case_invalid")
+            applies = set(assumptions) <= set(case["accepted_assumptions"])
+            unmet += int(not applies)
+            judgment, composition = (judged["judgment"], judged["composition"]) if applies else ("unjudged", "unjudged")
+            require(judgment != "acceptable" or (set(heroes) <= available and composition != "fail"),
+                    "benchmark_inconsistent")
+            options.append({"heroes": judged["heroes"], "judgment": judgment, "composition": composition})
+        # Reuse option math with an opaque source-match group; it is not a historical match claim.
+        cases[case_id] = {"match_id": digest(json.dumps(selected[case_id][:2]).encode("utf-8")),
+            "stage": case["stage"], "side": case["side"], "coverage": case["coverage"],
+            "patch_evidence": "declared_nonhistorical", "eligible_heroes": sorted(eligible),
+            "unavailable_heroes": case["unavailable_heroes"], "options": options}
+    require(set(cases) == set(selected), "selection_mismatch")
+    base.update({"benchmark_version": benchmark["version"], "conditional_options_unmet": unmet,
+                 "benchmark_counts": {"cases": len(cases), "source_matches": len({c["match_id"] for c in cases.values()})}})
+    approval = read_artifact(root, refs, "approval", checked) if "approval" in refs else None
+    approved = False
+    if approval is not None:
+        require(isinstance(approval, dict) and set(approval) == {"schema_version", "kind", "status", "policy_sha256",
+            "benchmark_sha256", "approved_on", "reference", "independent_evidence_verified"}
+            and type(approval["schema_version"]) is int and approval["schema_version"] == 1
+            and approval["kind"] == "recommendation_quality_policy_approval", "approval_invalid")
+        require(approval["status"] in ("proposed", "approved", "rejected")
+                and type(approval["independent_evidence_verified"]) is bool, "approval_invalid")
+        require(approval["policy_sha256"] == checked["policy"]
+                and approval["benchmark_sha256"] == checked["benchmark"], "approval_lineage_mismatch")
+        approved = approval["status"] == "approved" and approval["independent_evidence_verified"] is True
+        if approved:
+            require(text(approval["reference"]).strip(), "approval_invalid")
+            day(approval["approved_on"])
+    if not approved:
+        reasons.append("policy_not_approved")
+    freeze = manifest["freeze"]
+    require(isinstance(freeze, dict), "freeze_invalid")
+    if not all(freeze.get(key) is True for key in ("contexts_before_results", "policy_before_results", "judgments_before_results",
+            "benchmark_before_results", "excluded_from_development")) or freeze.get("earlier_result_exposure") != "none":
+        reasons.append("result_exposure_or_unfrozen_evidence")
+    if "replay" not in refs:
+        reasons.append("missing_replay")
+    if reasons:
+        return disabled(reasons)
+    results = read_artifact(root, refs, "replay", checked)
+    header(results, "recommendation_quality_replay")
+    require(type(results.get("synthetic")) is bool and results["synthetic"] == synthetic
+            and results.get("policy_sha256") == checked["policy"]
+            and results.get("benchmark_sha256") == checked["benchmark"], "replay_lineage_mismatch")
+    seen_on = day(results["results_first_seen_on"])
+    require(day(approval["approved_on"]) <= seen_on and all(value <= seen_on for value in review_days), "chronology_mismatch")
+    if results.get("judgments_hidden_from_recommender") is not True:
+        reasons.append("recommender_exposed_to_judgments")
+    require(isinstance(results.get("cases"), list))
+    outputs = {}
+    for row in results["cases"]:
+        require(isinstance(row, dict) and set(row) == {"case_id", "candidate", "incumbent"})
+        require(row["case_id"] in cases and row["case_id"] not in outputs, "selection_mismatch")
+        outputs[row["case_id"]] = row
+    metrics, comparison, failures = evaluate_source_matches(cases, outputs, policy["min_matches"])
+    strata = {}
+    for dimension in STRATA:
+        strata[dimension] = {}
+        for value in sorted(set(policy["required_strata"][dimension]) | {case[dimension] for case in cases.values()}):
+            subset = {key: case for key, case in cases.items() if case[dimension] == value}
+            if not subset:
+                strata[dimension][value] = {"failures": ["missing_required_stratum"]}
+                failures.append("missing_required_stratum")
+                continue
+            group_metrics, group_comparison, group_failures = evaluate_source_matches(subset, outputs,
+                                                                                    policy["min_matches_per_stratum"])
+            strata[dimension][value] = {"metrics": group_metrics, "comparison": group_comparison, "failures": group_failures}
+            failures.extend(group_failures)
+    reasons.extend(failures)
+    if synthetic:
+        reasons.append("synthetic_evidence")
+    return {**base, "status": "evaluated", "replay_bytes_checked": True, "metrics": metrics,
+            "comparison": comparison, "strata": strata, "metric_checks_passed": not failures,
+            "metric_failures": sorted(set(failures)), "statistical_unit": policy["statistical_unit"],
+            "interval_method": policy["uncertainty_method"], "confidence": policy["confidence"],
+            "bootstrap_replicates": policy["bootstrap_replicates"], "bootstrap_seed": policy["bootstrap_seed"],
+            "release_gate": {"enabled": not reasons, "reasons": sorted(set(reasons))}}
 
 
 def scenario_preflight(manifest_path, expected):

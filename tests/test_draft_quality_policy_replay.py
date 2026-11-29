@@ -645,6 +645,247 @@ runpy.run_module('backend.scripts.replay_draft_quality_policy', run_name='__main
     assert forbidden.read_bytes() == b"PRIVATE_UNOPENED_SOURCE_ALIAS_REVIEW"
 
 
+def professional_quality_bundle(root):
+    # Every identity, approval, judgment, date and numerical value is fabricated software-test material.
+    preflight, _, scenarios = professional_prefix_bundle(root, declared=True)
+    template = scenarios["scenarios"][0]
+    scenarios["scenarios"] = [{**template, "scenario_id": f"case-{i}", "base_family_id": f"family-{i}",
+        "split": "locked_evaluation", "source": {**template["source"], "canonical_match_id": f"match-{i}"},
+        "context_review": {"status": "accepted", "record": {"record_id": "synthetic-acceptance", "sha256": "5" * 64}}}
+        for i in range(4)]
+    preflight["artifacts"]["scenarios"] = artifact(root, "scenarios.json", scenarios)
+    preflight_ref = artifact(root, "preflight.json", preflight)
+    _, policy, _, _ = bundle(root)
+    policy.update({"metric_version": "source_match_certified_option_precision_v1",
+                   "statistical_unit": "source_match",
+                   "uncertainty_method": "paired_source_match_cluster_percentile_bootstrap_v1"})
+    policy["required_strata"]["patch_evidence"] = ["declared_nonhistorical"]
+    policy_ref = artifact(root, "policy.json", policy)
+    benchmark = {"schema_version": 1, "kind": "expert_reviewed_professional_prefix_benchmark",
+        "version": "synthetic-professional-benchmark-v1", "synthetic": True,
+        "scenario_manifest_sha256": preflight_ref["sha256"],
+        "charter_sha256": preflight["artifacts"]["charter"]["sha256"],
+        "judgment_basis": "declared_nonhistorical_charter",
+        "cases": [{"case_id": row["scenario_id"], "stage": "B1", "side": "blue", "coverage": "supported",
+            "unavailable_heroes": [], "context_acceptance_record_sha256": "5" * 64,
+            "accepted_assumptions": ["proficient_alpha_player"], "review_record_sha256": "6" * 64,
+            "reviewed_on": "2000-01-01", "candidate_result_exposure": "none", "judgment_assistance": "none",
+            "options": [{"heroes": ["Alpha"], "judgment": "acceptable", "composition": "pass",
+                         "required_assumptions": ["proficient_alpha_player"]}]}
+            for row in scenarios["scenarios"]]}
+    benchmark_ref = artifact(root, "benchmark.json", benchmark)
+    approval = {"schema_version": 1, "kind": "recommendation_quality_policy_approval", "status": "approved",
+        "policy_sha256": policy_ref["sha256"], "benchmark_sha256": benchmark_ref["sha256"],
+        "approved_on": "2000-01-01", "reference": "synthetic-only-approval", "independent_evidence_verified": True}
+    replay = {"schema_version": 1, "kind": "recommendation_quality_replay", "version": "synthetic-professional-replay-v1",
+        "synthetic": True, "policy_sha256": policy_ref["sha256"], "benchmark_sha256": benchmark_ref["sha256"],
+        "results_first_seen_on": "2000-01-02", "judgments_hidden_from_recommender": True,
+        "cases": [{"case_id": row["scenario_id"], "candidate": [["Alpha"]], "incumbent": [["Beta"]]}
+                  for row in scenarios["scenarios"]]}
+    manifest = {"schema_version": 1, "kind": "professional_prefix_quality_manifest", "version": "synthetic-quality-v1",
+        "synthetic": True, "selection": [{"case_id": row["scenario_id"],
+            "source_namespace": row["source"]["namespace"], "source_match_id": row["source"]["canonical_match_id"],
+            "source_game_id": row["source"]["canonical_game_id"]} for row in scenarios["scenarios"]],
+        "freeze": {"contexts_before_results": True, "policy_before_results": True, "judgments_before_results": True,
+            "benchmark_before_results": True, "excluded_from_development": True, "earlier_result_exposure": "none"},
+        "artifacts": {"scenario_manifest": preflight_ref, "policy": policy_ref, "benchmark": benchmark_ref,
+            "approval": artifact(root, "approval.json", approval), "replay": artifact(root, "replay.json", replay)}}
+    return manifest, policy, benchmark, replay
+
+
+def test_professional_quality_replays_reviewed_conditional_options_under_explicit_synthetic_policy(tmp_path):
+    manifest, _, _, _ = professional_quality_bundle(tmp_path)
+    result, report = run_replay(tmp_path, manifest)
+    assert result.returncode == 0, result.stderr or result.stdout
+    verification = report["verification"]
+    assert verification["status"] == "evaluated"
+    assert verification["evaluation_basis"] == "declared_nonhistorical_professional_prefix"
+    assert verification["statistical_unit"] == "source_match"
+    assert verification["interval_method"] == "paired_source_match_cluster_percentile_bootstrap_v1"
+    assert verification["metrics"]["candidate"]["certified_precision"] == 1.0
+    assert verification["metrics"]["incumbent"]["unjudged"] == 4
+    assert verification["metrics"]["incumbent"]["unacceptable"] == 0
+    assert verification["provenance"]["machine_prepared_contexts"] == 4
+    assert verification["provenance"]["context_reviews"]["accepted"] == 4
+    assert verification["source_historical_patch_verified"] is False
+    assert verification["release_gate"]["enabled"] is False
+    assert "synthetic_evidence" in verification["release_gate"]["reasons"]
+    assert "declared_nonhistorical" in verification["strata"]["patch_evidence"]
+
+
+def rebind_professional_quality(root, manifest, policy, benchmark, replay):
+    manifest["artifacts"]["policy"] = artifact(root, "policy.json", policy)
+    manifest["artifacts"]["benchmark"] = artifact(root, "benchmark.json", benchmark)
+    for field in ("policy", "benchmark"):
+        replay[field + "_sha256"] = manifest["artifacts"][field]["sha256"]
+    manifest["artifacts"]["replay"] = artifact(root, "replay.json", replay)
+    approval = json.loads((root / "approval.json").read_text())
+    approval.update({"policy_sha256": replay["policy_sha256"], "benchmark_sha256": replay["benchmark_sha256"]})
+    manifest["artifacts"]["approval"] = artifact(root, "approval.json", approval)
+
+
+def test_professional_quality_passes_metric_mechanics_without_enabling_synthetic_gate(tmp_path):
+    manifest, policy, benchmark, replay = professional_quality_bundle(tmp_path)
+    for row in replay["cases"]:
+        row["incumbent"] = [["Alpha"]]
+    rebind_professional_quality(tmp_path, manifest, policy, benchmark, replay)
+    result, report = run_replay(tmp_path, manifest)
+    assert result.returncode == 0
+    verification = report["verification"]
+    assert verification["metric_checks_passed"] is True
+    assert verification["comparison"]["paired_source_match_difference"] == 0.0
+    assert verification["release_gate"] == {"enabled": False, "reasons": ["synthetic_evidence"]}
+
+
+@pytest.mark.parametrize("field", ["metric_version", "pair_scoring", "statistical_unit", "uncertainty_method",
+                                  "precision_target", "min_matches"])
+def test_professional_quality_unresolved_policy_disables_before_benchmark_or_results(tmp_path, field):
+    manifest, policy, _, _ = professional_quality_bundle(tmp_path)
+    policy[field] = None
+    manifest["artifacts"]["policy"] = artifact(tmp_path, "policy.json", policy)
+    (tmp_path / "benchmark.json").write_bytes(b"PRIVATE_UNOPENED_BENCHMARK")
+    (tmp_path / "replay.json").write_bytes(b"PRIVATE_UNOPENED_CANDIDATE")
+    result, report = run_replay(tmp_path, manifest)
+    assert result.returncode == 0
+    verification = report["verification"]
+    assert verification["status"] == "disabled"
+    assert verification["missing_policy_fields"] == [field]
+    assert verification["replay_bytes_checked"] is False
+    assert "benchmark" not in verification["lineage"]
+    assert "PRIVATE_" not in json.dumps(report) + result.stdout + result.stderr
+
+
+def test_professional_quality_unmet_assumption_preserves_unjudged_instead_of_success_or_negative(tmp_path):
+    manifest, policy, benchmark, replay = professional_quality_bundle(tmp_path)
+    for case in benchmark["cases"]:
+        case["accepted_assumptions"] = []
+    rebind_professional_quality(tmp_path, manifest, policy, benchmark, replay)
+    result, report = run_replay(tmp_path, manifest)
+    assert result.returncode == 0
+    verification = report["verification"]
+    assert verification["conditional_options_unmet"] == 4
+    assert verification["metrics"]["candidate"]["acceptable"] == 0
+    assert verification["metrics"]["candidate"]["unacceptable"] == 0
+    assert verification["metrics"]["candidate"]["unjudged"] == 4
+    assert verification["metrics"]["candidate"]["certified_precision"] == 0.0
+    assert verification["release_gate"]["enabled"] is False
+
+
+@pytest.mark.parametrize("missing,reason", [
+    ("approval", "policy_not_approved"),
+    ("unapproved", "policy_not_approved"),
+    ("unverified", "policy_not_approved"),
+    ("candidate_assistance", "candidate_assisted_or_exposed_judgment"),
+    ("exposure_unknown", "candidate_assisted_or_exposed_judgment"),
+    ("review_time", "expert_review_evidence_missing"),
+    ("context_freeze", "result_exposure_or_unfrozen_evidence"),
+])
+def test_professional_quality_incomplete_authority_disables_before_candidate_access(tmp_path, missing, reason):
+    manifest, policy, benchmark, replay = professional_quality_bundle(tmp_path)
+    if missing == "candidate_assistance":
+        benchmark["cases"][0]["judgment_assistance"] = "candidate_outputs"
+    elif missing == "exposure_unknown":
+        benchmark["cases"][0]["candidate_result_exposure"] = "unknown"
+    elif missing == "review_time":
+        benchmark["cases"][0]["reviewed_on"] = None
+    elif missing == "context_freeze":
+        manifest["freeze"].pop("contexts_before_results")
+    rebind_professional_quality(tmp_path, manifest, policy, benchmark, replay)
+    if missing == "approval":
+        manifest["artifacts"].pop("approval")
+    elif missing in ("unapproved", "unverified"):
+        approval = json.loads((tmp_path / "approval.json").read_text())
+        approval["status" if missing == "unapproved" else "independent_evidence_verified"] = (
+            "proposed" if missing == "unapproved" else False)
+        manifest["artifacts"]["approval"] = artifact(tmp_path, "approval.json", approval)
+    (tmp_path / "replay.json").write_bytes(b"PRIVATE_UNOPENED_CANDIDATE")
+    result, report = run_replay(tmp_path, manifest)
+    assert result.returncode == 0
+    verification = report["verification"]
+    assert verification["status"] == "disabled"
+    assert reason in verification["release_gate"]["reasons"]
+    assert verification["replay_bytes_checked"] is False
+    assert "replay" not in verification["lineage"]
+    assert "PRIVATE_" not in json.dumps(report) + result.stdout + result.stderr
+
+
+def rebind_professional_metadata(root, manifest, benchmark, rows):
+    preflight = json.loads((root / "preflight.json").read_text())
+    scenarios = json.loads((root / "scenarios.json").read_text())
+    scenarios["scenarios"] = rows
+    preflight["artifacts"]["scenarios"] = artifact(root, "scenarios.json", scenarios)
+    manifest["artifacts"]["scenario_manifest"] = artifact(root, "preflight.json", preflight)
+    benchmark["scenario_manifest_sha256"] = manifest["artifacts"]["scenario_manifest"]["sha256"]
+
+
+def test_professional_quality_review_as_presented_does_not_invent_context_acceptance(tmp_path):
+    manifest, policy, benchmark, replay = professional_quality_bundle(tmp_path)
+    rows = json.loads((tmp_path / "scenarios.json").read_text())["scenarios"]
+    rows[0]["context_review"]["status"] = "reviewed_as_presented"
+    rebind_professional_metadata(tmp_path, manifest, benchmark, rows)
+    rebind_professional_quality(tmp_path, manifest, policy, benchmark, replay)
+    (tmp_path / "replay.json").write_bytes(b"PRIVATE_UNOPENED_CANDIDATE")
+    result, report = run_replay(tmp_path, manifest)
+    assert result.returncode == 0
+    assert "context_not_accepted" in report["verification"]["release_gate"]["reasons"]
+    assert report["verification"]["replay_bytes_checked"] is False
+
+
+def test_professional_quality_validates_exact_identity_selection_before_benchmark(tmp_path):
+    manifest, _, _, _ = professional_quality_bundle(tmp_path)
+    manifest["selection"][0]["source_game_id"] = "PRIVATE_UNSELECTED_GAME"
+    (tmp_path / "benchmark.json").write_bytes(b"PRIVATE_UNOPENED_BENCHMARK")
+    result, report = run_replay(tmp_path, manifest)
+    assert result.returncode == 1
+    assert report["verification"]["failure"]["code"] == "selection_mismatch"
+    assert "PRIVATE_" not in json.dumps(report) + result.stdout + result.stderr
+
+
+def test_professional_quality_never_repairs_unsupported_context_heroes(tmp_path):
+    manifest, policy, benchmark, replay = professional_quality_bundle(tmp_path)
+    benchmark["cases"][0]["unavailable_heroes"] = ["PRIVATE_OUTSIDE_CHARTER"]
+    rebind_professional_quality(tmp_path, manifest, policy, benchmark, replay)
+    result, report = run_replay(tmp_path, manifest)
+    assert result.returncode == 1
+    assert report["verification"]["failure"]["code"] == "context_hero_outside_charter"
+
+
+def test_professional_quality_source_match_macro_counts_derivatives_once(tmp_path):
+    manifest, policy, benchmark, replay = professional_quality_bundle(tmp_path)
+    rows = json.loads((tmp_path / "scenarios.json").read_text())["scenarios"]
+    for index in range(3):
+        rows[index]["source"]["canonical_match_id"] = "shared-source-match"
+        manifest["selection"][index]["source_match_id"] = "shared-source-match"
+    replay["cases"][3]["candidate"] = [["Beta"]]
+    policy["min_matches"] = policy["min_matches_per_stratum"] = 2
+    rebind_professional_metadata(tmp_path, manifest, benchmark, rows)
+    rebind_professional_quality(tmp_path, manifest, policy, benchmark, replay)
+    result, report = run_replay(tmp_path, manifest)
+    assert result.returncode == 0
+    candidate = report["verification"]["metrics"]["candidate"]
+    assert candidate["source_match_count"] == 2
+    assert candidate["acceptable"] == 3
+    assert candidate["expected"] == 4
+    assert candidate["certified_precision"] == 0.5
+
+
+def test_professional_quality_exact_unordered_pairs_do_not_receive_individual_credit(tmp_path):
+    manifest, policy, benchmark, replay = professional_quality_bundle(tmp_path)
+    policy["required_strata"]["stage"] = ["R1,R2"]
+    policy["required_strata"]["side"] = ["red"]
+    for case in benchmark["cases"]:
+        case["stage"], case["side"] = "R1,R2", "red"
+        case["options"][0]["heroes"] = ["Alpha", "Beta"]
+    for row in replay["cases"]:
+        row["candidate"], row["incumbent"] = [["Beta", "Alpha"]], [["Alpha", "Beta"]]
+    rebind_professional_quality(tmp_path, manifest, policy, benchmark, replay)
+    result, report = run_replay(tmp_path, manifest)
+    assert result.returncode == 0
+    assert report["verification"]["metrics"]["candidate"]["certified_precision"] == 1.0
+    assert report["verification"]["metric_checks_passed"] is True
+    assert report["verification"]["release_gate"]["enabled"] is False
+
+
 def test_scenario_preflight_requires_expert_signoff_binding_without_echoing_charter(tmp_path):
     manifest, charter, _ = scenario_bundle(tmp_path)
     charter.pop("expert_signoff_record")

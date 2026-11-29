@@ -419,12 +419,18 @@ def load_bundle(inputs, name, *, execution=None):
     return documents, directory
 
 
-def continuity(envelope, previous, records=None, candidates=None):
+def continuity(envelope, previous, records=None, candidates=None, *, contract_acceptance=None):
     old = previous["exclusions.json"]
     old_envelope = old["envelope"]
     require(envelope["previous_authority_sha256"] == previous["receipt.json"]["sha256"]["exclusions.json"],
             "previous_export_hash_mismatch")
-    require(envelope["contract"] == old_envelope["contract"], "contract_changed_requires_acceptance")
+    if envelope["contract"] != old_envelope["contract"]:
+        require(isinstance(contract_acceptance, dict) and
+                contract_acceptance.get("contract_sha256") == digest(encoded(envelope["contract"])) and
+                any(revision.get("previous_authority_sha256") == envelope["previous_authority_sha256"] and
+                    revision.get("previous_contract_sha256") == digest(encoded(old_envelope["contract"])) and
+                    revision.get("authority_revision") == envelope["authority_revision"]
+                    for revision in contract_acceptance.get("revisions", [])), "contract_changed_requires_acceptance")
     require(envelope["authority_revision"] != old_envelope["authority_revision"], "revision_not_advanced")
     require(datetime.fromisoformat(envelope["as_of"]) >= datetime.fromisoformat(old_envelope["as_of"]),
             "as_of_moved_backwards")

@@ -113,6 +113,196 @@ def accept_fictional_contract(packet):
     return reseal(packet)
 
 
+def quarantine_transition(tmp_path, *, positive_history=False, old_assertions=None):
+    packet = setup_packet(tmp_path)
+    if positive_history:
+        packet[4]["sources"][0]["assertions"].update(reservation="protected", exposure=["development", "unknown"],
+                                                    reason="reserved_evaluation")
+        packet = reseal(packet)
+    if old_assertions:
+        packet[4]["sources"][0]["assertions"].update(old_assertions)
+        packet = reseal(packet)
+    assert observe(packet).returncode == 0
+    previous = Path(packet[3]["output_root"]) / packet[3]["output"]
+    original = {path.name: path.read_bytes() for path in previous.iterdir()}
+    old = json.loads(original["exclusions.json"])
+    previous_authority = hashlib.sha256(original["exclusions.json"]).hexdigest()
+    packet[3].update(output="accepted-r2", previous_bundle={"path": str(previous),
+        "receipt_sha256": receipt_pin(previous), "authorization_sha256": packet[2]})
+    packet[4].update(authority_revision="r2", previous_authority_sha256=previous_authority,
+                     currentness="declared_current", coverage_gaps=[])
+    packet[4]["sources"][0]["assertions"].update(reservation="protected", exposure=["development"],
+                                                    reason="reserved_evaluation", lineage="none")
+    packet = accept_fictional_contract(packet)
+    acceptance_path = Path(packet[3]["coverage_acceptance"]["path"])
+    acceptance = json.loads(acceptance_path.read_bytes())
+    acceptance["revisions"] = [{"previous_authority_sha256": previous_authority,
+        "previous_contract_sha256": hashlib.sha256((json.dumps(old["envelope"]["contract"], sort_keys=True,
+            indent=2) + "\n").encode()).hexdigest(), "authority_revision": "r2",
+        "resolutions": [{"record_sha256": hashlib.sha256((json.dumps(old["records"][0], sort_keys=True,
+            indent=2) + "\n").encode()).hexdigest()}]}]
+    packet[3]["coverage_acceptance"]["sha256"] = write(acceptance_path, acceptance)
+    return reseal(packet), previous, original
+
+
+def test_quarantine_unknowns_can_be_explicitly_resolved_without_discarding_history(tmp_path):
+    packet, previous, original = quarantine_transition(tmp_path, positive_history=True)
+    result = observe(packet)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report["narrow_registry_available"] is True
+    assert report["resolved_historical_records"] == 1
+    assert report["effective_records"] == 1
+    assert report["qualification_gate_enabled"] is False
+    assert report["external_authority_authenticated"] is False
+    assert report["completeness_established"] is False
+    current = Path(packet[3]["output_root"]) / packet[3]["output"]
+    records = json.loads((current / "exclusions.json").read_bytes())["records"]
+    assert records[0] == json.loads(original["exclusions.json"])["records"][0]
+    assert records[0]["assertions"]["exposure"] == ["development", "unknown"]
+    assert records[1]["assertions"]["exposure"] == ["development"]
+    assert records[1]["assertions"]["reservation"] == "protected"
+    assert all((previous / name).read_bytes() == raw for name, raw in original.items())
+    registry = tmp_path / "transition-registry.json"
+    validated = run_cli("validate-authorized", "--bundle", current, "--authorization-sha256", packet[2],
+                       "--receipt-sha256", json.loads(result.stdout)["receipt_sha256"], "--registry-output", registry)
+    assert validated.returncode == 0, validated.stdout + validated.stderr
+    rows = json.loads(registry.read_bytes())["entries"]
+    assert rows[0]["reason"] == "reserved_evaluation"
+    assert rows[0]["source"] == "custodian:synthetic-source:r2"
+    decision = qualification_preflight(tmp_path, registry, packet[3]["output_root"], protected=True)
+    assert decision["metadata_valid"] is True
+    assert decision["metadata_blockers"] == ["evaluation_contains_excluded_match"]
+    assert decision["empirical_admissibility_established"] is False
+    assert decision["qualification_gate_enabled"] is False
+
+
+@pytest.mark.parametrize("fault,expected", [
+    ("missing_acceptance", "coverage_acceptance_required"),
+    ("acceptance_contract", "coverage_acceptance_mismatch"),
+    ("wrong_predecessor", "authority_revision_predecessor_mismatch"),
+    ("wrong_predecessor_receipt", "source_hash_mismatch"),
+    ("wrong_old_contract", "authority_revision_predecessor_mismatch"),
+    ("missing_revision", "contract_changed_requires_acceptance"),
+    ("missing_record", "resolution_record_not_in_predecessor"),
+    ("duplicate_resolution", "ambiguous_authority_resolution"),
+    ("unknown_replacement", "unresolved_authority_resolution"),
+    ("missing_replacement", "ambiguous_resolution_replacement"),
+    ("weaker_reservation", "resolution_weakens_known_restrictions"),
+    ("cleared_exposure", "resolution_weakens_known_restrictions"),
+    ("weaker_reason", "resolution_weakens_known_restrictions"),
+])
+def test_authority_revision_rejects_unbound_ambiguous_unresolved_or_weakening_changes(tmp_path, fault, expected):
+    packet, _, _ = quarantine_transition(tmp_path, positive_history=True)
+    path = Path(packet[3]["coverage_acceptance"]["path"])
+    acceptance = json.loads(path.read_bytes())
+    revision = acceptance["revisions"][0]
+    if fault == "missing_acceptance":
+        packet[3]["coverage_acceptance"] = None
+    elif fault == "acceptance_contract":
+        acceptance["contract_sha256"] = "c" * 64
+    elif fault == "wrong_predecessor":
+        revision["previous_authority_sha256"] = "c" * 64
+    elif fault == "wrong_predecessor_receipt":
+        packet[3]["previous_bundle"]["receipt_sha256"] = "c" * 64
+    elif fault == "wrong_old_contract":
+        revision["previous_contract_sha256"] = "c" * 64
+    elif fault == "missing_revision":
+        acceptance.pop("revisions")
+    elif fault == "missing_record":
+        revision["resolutions"][0]["record_sha256"] = "c" * 64
+    elif fault == "duplicate_resolution":
+        revision["resolutions"].append(dict(revision["resolutions"][0]))
+    elif fault == "unknown_replacement":
+        packet[4]["sources"][0]["assertions"]["exposure"] = ["development", "unknown"]
+    elif fault == "missing_replacement":
+        packet[4]["sources"][0]["source_id"] = "synthetic-different-source"
+        packet[3]["mounts"][0]["source_id"] = "synthetic-different-source"
+    elif fault == "weaker_reservation":
+        packet[4]["sources"][0]["assertions"]["reservation"] = "reserved"
+    elif fault == "cleared_exposure":
+        packet[4]["sources"][0]["assertions"]["exposure"] = ["none_declared"]
+    elif fault == "weaker_reason":
+        packet[4]["sources"][0]["assertions"]["reason"] = "development"
+    if packet[3]["coverage_acceptance"] is not None:
+        packet[3]["coverage_acceptance"]["sha256"] = write(path, acceptance)
+    packet = reseal(packet)
+    result = observe(packet)
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["failure_codes"] == [expected]
+    assert not (Path(packet[3]["output_root"]) / packet[3]["output"]).exists()
+
+
+@pytest.mark.parametrize("field,value", [
+    ("aliases", [{"namespace": "synthetic-event", "match_id": "synthetic-alias"}]),
+    ("predecessors", [{"namespace": "synthetic-event", "match_id": "synthetic-before"}]),
+    ("successors", [{"namespace": "synthetic-event", "match_id": "synthetic-after"}]),
+    ("lineage", "retired"),
+    ("reason", "retired_holdout"),
+])
+def test_unknown_resolution_cannot_erase_known_relationships_or_retirement(tmp_path, field, value):
+    packet, _, _ = quarantine_transition(tmp_path, positive_history=True, old_assertions={field: value})
+    if field in ("aliases", "predecessors", "successors"):
+        packet[4]["sources"][0]["assertions"][field] = []
+        packet = reseal(packet)
+    result = observe(packet)
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["failure_codes"] == ["resolution_weakens_known_restrictions"]
+
+
+def test_resolutions_survive_automatic_refresh_and_cannot_be_dropped(tmp_path):
+    packet, _, _ = quarantine_transition(tmp_path, positive_history=True)
+    assert observe(packet).returncode == 0
+    previous = Path(packet[3]["output_root"]) / packet[3]["output"]
+    packet[3].update(output="accepted-r3", previous_bundle={"path": str(previous),
+        "receipt_sha256": receipt_pin(previous), "authorization_sha256": packet[2]})
+    packet[4].update(authority_revision="r3", previous_authority_sha256=hashlib.sha256(
+        (previous / "exclusions.json").read_bytes()).hexdigest())
+    packet = reseal(packet)
+    result = observe(packet)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report["historical_records"] == 3
+    assert report["resolved_historical_records"] == 1
+    assert report["narrow_registry_available"] is True
+    packet[3]["output"] = "refused-r3"
+    acceptance_path = Path(packet[3]["coverage_acceptance"]["path"])
+    acceptance = json.loads(acceptance_path.read_bytes())
+    acceptance.pop("revisions")
+    packet[3]["coverage_acceptance"]["sha256"] = write(acceptance_path, acceptance)
+    refused = observe(reseal(packet))
+    assert refused.returncode == 1
+    assert json.loads(refused.stdout)["failure_codes"] == ["resolution_history_removed"]
+
+
+@pytest.mark.parametrize("mutation,expected", [
+    ("erase_history", "invalid_historical_resolution"),
+    ("move_replacement", "ambiguous_resolution_replacement"),
+])
+def test_receipt_pinned_validation_still_rejects_erased_or_reclassified_resolution_history(tmp_path, mutation, expected):
+    packet, _, _ = quarantine_transition(tmp_path, positive_history=True)
+    assert observe(packet).returncode == 0
+    bundle = Path(packet[3]["output_root"]) / packet[3]["output"]
+    exclusions = json.loads((bundle / "exclusions.json").read_bytes())
+    candidates = json.loads((bundle / "candidates.json").read_bytes())
+    if mutation == "erase_history":
+        exclusions["records"].pop(0)
+    else:
+        candidates["records"].append(exclusions["records"].pop())
+    projection = {name: hashlib.sha256((json.dumps(value["records"], sort_keys=True, indent=2) + "\n").encode()).hexdigest()
+                  for name, value in (("exclusions", exclusions), ("candidates", candidates))}
+    for document in (exclusions, candidates):
+        document["envelope"]["projection_sha256"] = projection
+    receipt = json.loads((bundle / "receipt.json").read_bytes())
+    receipt["sha256"]["exclusions.json"] = write(bundle / "exclusions.json", exclusions)
+    receipt["sha256"]["candidates.json"] = write(bundle / "candidates.json", candidates)
+    new_pin = write(bundle / "receipt.json", receipt)
+    rejected = run_cli("validate-authorized", "--bundle", bundle, "--authorization-sha256", packet[2],
+                       "--receipt-sha256", new_pin)
+    assert rejected.returncode == 1
+    assert json.loads(rejected.stdout)["failure_codes"] == [expected]
+
+
 def test_fictional_privileged_projection_preserves_real_origin_and_quarantines_metadata(tmp_path):
     packet = setup_packet(tmp_path)
     result = observe(packet)
@@ -306,6 +496,16 @@ def test_accepted_real_origin_fixture_reaches_existing_qualification_metadata_co
     validation = run_cli("validate-authorized", "--bundle", bundle, "--authorization-sha256", packet[2],
                          "--receipt-sha256", receipt_pin(bundle), "--registry-output", registry)
     assert validation.returncode == 0, validation.stdout + validation.stderr
+    decision = qualification_preflight(tmp_path, registry, packet[3]["output_root"])
+    assert decision["metadata_valid"] is True
+    assert decision["metadata_requirements_satisfied"] is True
+    assert decision["empirical_admissibility_established"] is False
+    assert decision["human_independence_authenticated"] is False
+    assert decision["qualification_gate_enabled"] is False
+    assert decision["automatic_acceptance_performed"] is False
+
+
+def qualification_preflight(tmp_path, registry, output_root, *, protected=False):
     metadata = {"schema_version": 1, "kind": "order_qualification_metadata_manifest", "version": "fictional-v1",
         "data_origin": "real", "exclusion_registry_sha256": hashlib.sha256(registry.read_bytes()).hexdigest(),
         "roles": {"custodian": "fictional-custodian", "policy_selector": "fictional-selector",
@@ -317,20 +517,16 @@ def test_accepted_real_origin_fixture_reaches_existing_qualification_metadata_co
             "exposure": {"capture": "none", "proposal_generation": "no", "developer_inspection": "no",
                 "policy_selection_access": "clear", "evaluator_prefreeze_result_access": "clear",
                 "blind_reviewer_answer_exposure": "clear"}}]}
+    if protected:
+        metadata["games"][0].update(match_id="synthetic-match", exclusion_status="excluded")
     manifest = tmp_path / "fictional-metadata.json"
     write(manifest, metadata)
-    report = Path(packet[3]["output_root"]) / "fictional-preflight.json"
+    report = Path(output_root) / "fictional-preflight.json"
     preflight = subprocess.run([sys.executable, "-B", "-m", "backend.scripts.replay_order_qualification", "preflight",
-        "--metadata-manifest", str(manifest), "--exclusion-registry", str(registry), "--private-root", packet[3]["output_root"],
+        "--metadata-manifest", str(manifest), "--exclusion-registry", str(registry), "--private-root", output_root,
         "--output", str(report)], cwd=ROOT, capture_output=True, text=True, timeout=30, check=False)
     assert preflight.returncode == 0, preflight.stdout + preflight.stderr
-    decision = json.loads(report.read_bytes())["verification"]
-    assert decision["metadata_valid"] is True
-    assert decision["metadata_requirements_satisfied"] is True
-    assert decision["empirical_admissibility_established"] is False
-    assert decision["human_independence_authenticated"] is False
-    assert decision["qualification_gate_enabled"] is False
-    assert decision["automatic_acceptance_performed"] is False
+    return json.loads(report.read_bytes())["verification"]
 
 
 @pytest.mark.parametrize("document", ["package", "map"])

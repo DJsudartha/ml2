@@ -95,6 +95,16 @@ bytes. This records a supplied external scope acceptance; the software cannot
 authenticate its issuer, global completeness, currentness or absence of exposure.
 No such actual accepted contract is supplied by a fixture or by this change.
 
+An acceptance may additionally carry a `revisions` list. Each entry has exactly
+`previous_authority_sha256` (the immediate predecessor exclusions-file hash),
+`previous_contract_sha256` (canonical predecessor contract), `authority_revision`,
+and `resolutions`. Each resolution has only `record_sha256`, the canonical hash of
+one exact prior record containing UNKNOWN assertions. One newly introduced entry
+may bind the current revision and predecessor; earlier entries must remain
+unchanged. An explicitly accepted material contract change needs such an entry,
+including an unknown-to-named authority-owner update. A coverage acceptance alone
+cannot silently retarget an unrelated predecessor or erase the revision ledger.
+
 ## Guard order and runtime
 
 Before source mounting or byte access, the supervisor checks the independent
@@ -143,6 +153,27 @@ declared scope still block use. The acceptance record cannot clear a reserved or
 retired match. Historical reservation and exposure records are retained across
 refreshes; contract changes require a new accepted cycle. No missing actual registry
 or independent benchmark is assumed to exist.
+
+For an explicitly resolved UNKNOWN record, the replacement must be the unique
+record with the same namespace/game/match/layout/source identity in the declared
+authoritative revision and the same exclusion/candidate projection. Its assertions
+must be fully resolved. Original predecessor
+records remain unchanged in the export history; their canonical hashes and the
+externally pinned acceptance identify exactly which historical uncertainty was
+resolved. Reporting/adaptation excludes only those resolved historical rows from
+its effective view and reports historical/effective/resolved counts separately.
+Every unlisted unknown remains blocking.
+
+Replacement facts must retain or strengthen known protected/reserved status,
+preserve all known positive exposure and every alias/predecessor/successor edge,
+and retain known retirement/successor lineage and protected/retired reasons.
+Known reservation restrictions cannot become a calibration-permitting reason.
+Missing/ambiguous replacements, unresolved targets, duplicate resolution claims,
+wrong predecessor/contract bindings and any weakening reject the revision. This
+does not release a reserved match, make exposed material untouched, establish
+historical evaluation admissibility, authenticate a person or enable either gate.
+Later unchanged-contract refreshes reuse the accepted ledger without new weekly
+human signoff; changing or omitting its earlier entries is rejected.
 
 ## Synthetic verification and trust limits
 

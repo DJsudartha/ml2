@@ -32,8 +32,9 @@ def authorization(path, expected):
 
 
 def accepted_coverage(value, mapping):
+    extra = ("revisions",) if isinstance(value, dict) and "revisions" in value else ()
     identities.fields(value, ("schema_version", "kind", "record_id", "contract_sha256", "coverage",
-                              "accepted_at", "recorded_at", "provenance"))
+                              "accepted_at", "recorded_at", "provenance", *extra))
     identities.require(type(value["schema_version"]) is int and value["schema_version"] == 1
                        and value["kind"] == "custodian_coverage_acceptance",
                        "invalid_coverage_acceptance")
@@ -45,6 +46,94 @@ def accepted_coverage(value, mapping):
     for key in ("accepted_at", "recorded_at"):
         if value[key] is not None:
             identities.require(datetime.fromisoformat(value[key]).tzinfo is not None, "invalid_coverage_acceptance")
+    revisions = value.get("revisions", [])
+    identities.require(isinstance(revisions, list), "invalid_authority_revisions")
+    seen_revisions, seen_records = set(), set()
+    for revision in revisions:
+        identities.fields(revision, ("previous_authority_sha256", "previous_contract_sha256", "authority_revision", "resolutions"))
+        for key in ("previous_authority_sha256", "previous_contract_sha256"):
+            identities.hash_value(revision[key])
+        identities.identifier(revision["authority_revision"])
+        identities.require(revision["authority_revision"] not in seen_revisions, "ambiguous_authority_revision")
+        seen_revisions.add(revision["authority_revision"])
+        identities.require(isinstance(revision["resolutions"], list), "invalid_authority_resolutions")
+        for resolution in revision["resolutions"]:
+            identities.fields(resolution, ("record_sha256",))
+            identities.hash_value(resolution["record_sha256"])
+            identities.require(resolution["record_sha256"] not in seen_records, "ambiguous_authority_resolution")
+            seen_records.add(resolution["record_sha256"])
+
+
+def unknown_assertions(record):
+    value = record["assertions"]
+    return "unknown" in (value["reservation"], value["reason"], value["lineage"]) or "unknown" in value["exposure"]
+
+
+def revision_continuity(mapping, previous, acceptance):
+    old = previous["exclusions.json"]["envelope"]
+    prior_acceptance = old.get("execution", {}).get("coverage_acceptance") or {}
+    prior_revisions = {identities.encoded(item) for item in prior_acceptance.get("revisions", [])}
+    revisions = (acceptance or {}).get("revisions", [])
+    identities.require(prior_revisions <= {identities.encoded(item) for item in revisions}, "resolution_history_removed")
+    added = [item for item in revisions if identities.encoded(item) not in prior_revisions]
+    identities.require(len(added) <= 1, "ambiguous_authority_revision")
+    if mapping["contract"] != old["contract"]:
+        identities.require(bool(added), "contract_changed_requires_acceptance")
+    prior_records = {identities.digest(identities.encoded(row)): row for name in ("exclusions.json", "candidates.json")
+                     for row in previous[name]["records"]}
+    for revision in added:
+        identities.require(revision["previous_authority_sha256"] == mapping["previous_authority_sha256"] and
+                           revision["previous_authority_sha256"] == previous["receipt.json"]["sha256"]["exclusions.json"] and
+                           revision["previous_contract_sha256"] == identities.digest(identities.encoded(old["contract"])) and
+                           revision["authority_revision"] == mapping["authority_revision"], "authority_revision_predecessor_mismatch")
+        for resolution in revision["resolutions"]:
+            old_record = prior_records.get(resolution["record_sha256"])
+            identities.require(old_record is not None, "resolution_record_not_in_predecessor")
+            identities.require(unknown_assertions(old_record), "resolution_has_no_unknown_assertions")
+    identities.continuity(mapping, previous, contract_acceptance=acceptance)
+
+
+def effective_documents(documents, execution):
+    """Remove resolved uncertainty from the view, never from the retained history."""
+    names = ("exclusions.json", "candidates.json")
+    all_records = [row for name in names for row in documents[name]["records"]]
+    by_hash = {}
+    for name in names:
+        for row in documents[name]["records"]:
+            by_hash.setdefault(identities.digest(identities.encoded(row)), []).append((name, row))
+    resolved = set()
+    identity = ("namespace", "game_id", "match_id", "layout_id", "source_id")
+    for revision in (execution["coverage_acceptance"] or {}).get("revisions", []):
+        for resolution in revision["resolutions"]:
+            number = resolution["record_sha256"]
+            historical = by_hash.get(number, [])
+            identities.require(len(historical) == 1, "invalid_historical_resolution")
+            name, old = historical[0]
+            identities.require(unknown_assertions(old), "invalid_historical_resolution")
+            replacements = [row for row in documents[name]["records"] if row["authority_revision"] == revision["authority_revision"]
+                            and all(row[key] == old[key] for key in identity)]
+            identities.require(len(replacements) == 1 and old["authority_revision"] != revision["authority_revision"],
+                               "ambiguous_resolution_replacement")
+            current = replacements[0]
+            identities.require(not unknown_assertions(current), "unresolved_authority_resolution")
+            before, after = old["assertions"], current["assertions"]
+            if before["reservation"] in ("protected", "reserved"):
+                allowed = {"protected"} if before["reservation"] == "protected" else {"reserved", "protected"}
+                identities.require(after["reservation"] in allowed and after["reason"] in {
+                    "reserved_evaluation", "retired_holdout"}, "resolution_weakens_known_restrictions")
+            known_exposure = set(before["exposure"]) - {"unknown", "none_declared"}
+            identities.require(known_exposure <= set(after["exposure"]), "resolution_weakens_known_restrictions")
+            if before["reason"] in ("reserved_evaluation", "retired_holdout"):
+                identities.require(after["reason"] == before["reason"], "resolution_weakens_known_restrictions")
+            if before["lineage"] in ("retired", "successor"):
+                identities.require(after["lineage"] == before["lineage"], "resolution_weakens_known_restrictions")
+            for key in ("aliases", "predecessors", "successors"):
+                identities.require({identities.encoded(item) for item in before[key]} <=
+                                   {identities.encoded(item) for item in after[key]}, "resolution_weakens_known_restrictions")
+            resolved.add(number)
+    effective = {name: {**documents[name], "records": [row for row in documents[name]["records"]
+                  if identities.digest(identities.encoded(row)) not in resolved]} for name in names}
+    return effective, len(resolved), len(all_records)
 
 
 def metadata_path(value):
@@ -135,7 +224,7 @@ def project_files(package, mapping, mapping_hash, paths, execution, *, previous_
     previous = None
     if package["previous_bundle"] is not None:
         previous = previous_bundle(package["previous_bundle"], directory=previous_directory)
-        identities.continuity(mapping, previous)
+        revision_continuity(mapping, previous, execution["coverage_acceptance"])
     else:
         identities.require(mapping["previous_authority_sha256"] is None, "previous_export_required")
     exclusions, candidates = [], []
@@ -146,6 +235,7 @@ def project_files(package, mapping, mapping_hash, paths, execution, *, previous_
     if previous:
         exclusions = previous["exclusions.json"]["records"] + exclusions
         candidates = previous["candidates.json"]["records"] + candidates
+    effective_documents({"exclusions.json": {"records": exclusions}, "candidates.json": {"records": candidates}}, execution)
     artifacts = identities.projection_artifacts(mapping, mapping_hash, exclusions, candidates, execution=execution)
     artifacts["execution.json"] = identities.encoded(execution)
     return artifacts
@@ -205,7 +295,9 @@ def previous_bundle(specification, *, directory=None):
 
 
 def metadata_result(documents, execution):
-    report, registry = identities.metadata_report(documents["exclusions.json"], documents["candidates.json"])
+    effective, resolved, history = effective_documents(documents, execution)
+    report, registry = identities.metadata_report(effective["exclusions.json"], effective["candidates.json"])
+    report.update(resolved_historical_records=resolved, effective_records=history - resolved, historical_records=history)
     report.update(execution_record_binding_verified=True, external_authority_authenticated=False,
                   coverage_acceptance_binding_verified=execution["coverage_acceptance"] is not None,
                   execution_authorization_sha256=execution["authorization_sha256"],
@@ -365,7 +457,7 @@ def project_authorized(args, *, fixture_proof=False, unsafe_canary=None, unsafe_
             (metadata / "coverage.json").write_bytes(identities.encoded(acceptance))
         if package["previous_bundle"]:
             previous = previous_bundle(package["previous_bundle"])
-            identities.continuity(mapping, previous)
+            revision_continuity(mapping, previous, acceptance)
             old_path = Path(package["previous_bundle"]["path"])
             (metadata / "previous").mkdir()
             for name in (*ARTIFACTS, "execution.json"):
@@ -482,6 +574,9 @@ def prove_fixture(args, report):
 
         case = seal()
         report["partial"] = project_authorized(case, fixture_proof=True)
+        partial_pin = case.authorization_sha256
+        previous_path = output / "partial"
+        previous_bytes = {name: (previous_path / name).read_bytes() for name in (*ARTIFACTS, "execution.json")}
         identities.require(report["partial"]["runtime_isolation_verified"] is True and
                            report["partial"]["narrow_registry_available"] is False and
                            "partial_quarantine" in report["partial"]["blockers"], "quarantine_proof_failed")
@@ -503,19 +598,30 @@ def prove_fixture(args, report):
             raise identities.ExportError("hash_drift_not_detected")
         original_map["sources"][0]["sha256"] = identities.digest(fixture)
         package["mounts"][0]["sha256"] = identities.digest(fixture)
-        package.update(output="accepted", mode="accepted_contract")
-        original_map.update(currentness="declared_current", coverage_gaps=[])
+        previous_authority = identities.digest(previous_bytes["exclusions.json"])
+        previous_document = json.loads(previous_bytes["exclusions.json"])
+        package.update(output="accepted", mode="accepted_contract", previous_bundle={"path": str(previous_path),
+            "receipt_sha256": report["partial"]["receipt_sha256"], "authorization_sha256": partial_pin})
+        original_map.update(currentness="declared_current", coverage_gaps=[], authority_revision="r2",
+                            previous_authority_sha256=previous_authority)
         original_map["contract"]["authority_owner"] = "fictional-custodian"
         original_map["sources"][0]["assertions"].update(reservation="reserved", exposure=["none_declared"],
             reason="reserved_evaluation", lineage="none")
         coverage = {"schema_version": 1, "kind": "custodian_coverage_acceptance", "record_id": "fictional-coverage",
             "contract_sha256": identities.digest(identities.encoded(original_map["contract"])), "coverage": "comprehensive",
-            "accepted_at": None, "recorded_at": "2026-01-01T00:00:00+00:00", "provenance": "user_relayed_verbal"}
+            "accepted_at": None, "recorded_at": "2026-01-01T00:00:00+00:00", "provenance": "user_relayed_verbal",
+            "revisions": [{"previous_authority_sha256": previous_authority,
+                "previous_contract_sha256": identities.digest(identities.encoded(previous_document["envelope"]["contract"])),
+                "authority_revision": "r2", "resolutions": [{"record_sha256": identities.digest(
+                    identities.encoded(previous_document["records"][0]))}]}]}
         (root / "coverage.json").write_bytes(identities.encoded(coverage))
         package["coverage_acceptance"] = {"path": str(root / "coverage.json"), "sha256": identities.digest(identities.encoded(coverage))}
         report["accepted_contract"] = project_authorized(seal(), fixture_proof=True)
         identities.require(report["accepted_contract"]["narrow_registry_available"] is True and
-                           report["accepted_contract"]["simulation_only"] is True, "accepted_contract_proof_failed")
+                           report["accepted_contract"]["simulation_only"] is True and
+                           report["accepted_contract"]["resolved_historical_records"] == 1 and
+                           all((previous_path / name).read_bytes() == raw for name, raw in previous_bytes.items()),
+                           "accepted_contract_proof_failed")
     report.update(status="PASS", failure_codes=[])
 
 

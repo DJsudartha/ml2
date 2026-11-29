@@ -391,6 +391,28 @@ def test_correlated_or_development_matches_cannot_enter_independent_evaluation(t
     assert not inputs[6].exists()
 
 
+@pytest.mark.parametrize("reason", ["development", "retired_holdout", "reserved_evaluation"])
+def test_excluded_match_cannot_reenter_evaluation_under_a_different_layout(tmp_path, reason):
+    inputs = setup_inputs(tmp_path)
+    exclusion = json.loads(inputs[1].read_text(encoding="utf-8"))
+    exclusion["entries"][0].update(liquipedia_match_id="e-match-1",
+                                   layout_id="another-synthetic-layout", reason=reason)
+    exclusion_hash = write_json(inputs[1], exclusion)
+    manifest = json.loads(inputs[4][1].read_text(encoding="utf-8"))
+    manifest["exclusion_registry_sha256"] = exclusion_hash
+    write_json(inputs[4][1], manifest)
+    # Identity checks must reject before any calibration answer is opened.
+    inputs[2].unlink()
+
+    run, calibrated = calibrate_inputs(inputs)
+
+    assert run.returncode == 1
+    decision = json.loads(calibrated[7].read_text(encoding="utf-8"))["verification"]
+    assert decision["failure_codes"] == ["evaluation_contains_excluded_match"]
+    assert decision["qualification_gate_enabled"] is False
+    assert not calibrated[6].exists()
+
+
 def test_recommendation_quality_policy_cannot_be_used_as_reconstruction_qualification(tmp_path):
     run, inputs = calibrate(tmp_path)
     assert run.returncode == 0

@@ -157,6 +157,8 @@ prove CLI and file-boundary mechanics only.
    layout, recognition version and commitment-rule version per cycle. The two
    partitions must share neither game nor match. Existing development, calibration,
    gallery, smoke-test and retired-holdout exclusions stay outside evaluation.
+   Match exclusions apply across layouts; a different layout cannot clear a match's
+   reservation or prior exposure.
 2. Freeze the calibration evidence and proposed numerical requirements. A separate
    evaluation custodian freezes the untouched evaluation evidence without showing
    its results to the person selecting thresholds. Its identity manifest commits

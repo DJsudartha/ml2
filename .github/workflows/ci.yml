@@ -105,6 +105,36 @@ jobs:
             cat "$RUNNER_TEMP/selector-isolation.json"
           fi
 
+  exporter-isolation:
+    name: exporter-isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout pinned synthetic exporter proof
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Pull synthetic proof runtime
+        run: docker pull python:3.12-slim
+
+      - name: Prove exporter and released-validator boundaries with unsafe controls
+        run: python -m backend.scripts.prove_exporter_isolation prove --output "$RUNNER_TEMP/exporter-isolation.json"
+
+      - name: Show synthetic exporter proof report
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/exporter-isolation.json" ]; then
+            cat "$RUNNER_TEMP/exporter-isolation.json"
+          fi
+
   docker:
     name: docker
     needs: [frontend, backend]

@@ -150,8 +150,8 @@ def load_manifests(args, now):
     layouts = {row["layout_id"] for row in calibration["games"] + evaluation["games"]}
     if len(layouts) > 1:
         raise QualificationError("one_layout_per_policy_required")
-    excluded = {(row["layout_id"], row["liquipedia_match_id"]) for row in exclusions["entries"]}
-    if eval_matches & excluded:
+    excluded_matches = {row["liquipedia_match_id"] for row in exclusions["entries"]}
+    if {row["match_id"] for row in evaluation["games"]} & excluded_matches:
         raise QualificationError("evaluation_contains_excluded_match")
     if (evaluation.get("calibration_manifest_sha256") != cal_hash or
             evaluation.get("exclusion_registry_sha256") != exclusion_hash or

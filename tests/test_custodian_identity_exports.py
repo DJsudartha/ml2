@@ -114,6 +114,49 @@ def test_cli_projects_each_fixed_producer_shape(tmp_path, kind, payload, expecte
     assert CANARY not in result.stdout + result.stderr + json.dumps(output)
 
 
+def test_consistency_source_projects_every_explicitly_declared_layout_without_filtering(tmp_path):
+    mapping = setup_source(tmp_path)
+    mapping["contract"]["source_kinds"] = ["consistency_selection"]
+    source = mapping["sources"][0]
+    source.update(kind="consistency_selection", layout_ids=["synthetic-layout-a", "synthetic-layout-b"])
+    del source["layout_id"]
+    source["sha256"] = write_json(tmp_path / "source.json", {"version": 1, "games": [
+        {"game_id": "synthetic-a", "liquipedia_match_id": "match-a", "layout_id": "synthetic-layout-a",
+         "blue_picks": [CANARY]},
+        {"game_id": "synthetic-b", "liquipedia_match_id": "match-b", "layout_id": "synthetic-layout-b",
+         "red_picks": [CANARY]},
+    ]})
+    write_json(tmp_path / "map.json", mapping)
+
+    result = export(tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    records = read_bundle(tmp_path)["records"]
+    assert [(row["game_id"], row["layout_id"]) for row in records] == [
+        ("synthetic-a", "synthetic-layout-a"), ("synthetic-b", "synthetic-layout-b")]
+    assert CANARY not in result.stdout + result.stderr + json.dumps(records)
+
+
+@pytest.mark.parametrize("layout", ["synthetic-undeclared", None])
+def test_consistency_layout_coverage_rejects_the_whole_export_for_uncovered_rows(tmp_path, layout):
+    mapping = setup_source(tmp_path)
+    mapping["contract"]["source_kinds"] = ["consistency_selection"]
+    source = mapping["sources"][0]
+    source.update(kind="consistency_selection", layout_ids=["synthetic-layout"])
+    del source["layout_id"]
+    source["sha256"] = write_json(tmp_path / "source.json", {"version": 1, "games": [
+        {"game_id": "synthetic-covered", "liquipedia_match_id": "match-a", "layout_id": "synthetic-layout"},
+        {"game_id": "synthetic-uncovered", "liquipedia_match_id": "match-b", "layout_id": layout},
+    ]})
+    write_json(tmp_path / "map.json", mapping)
+
+    result = export(tmp_path)
+
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["failure_codes"] == ["source_shape_mismatch"]
+    assert not (tmp_path / "outputs/bundle").exists()
+
+
 def validate(tmp_path, bundle="outputs/bundle", *extra):
     return run_cli("validate", "--input-root", tmp_path, "--bundle", bundle,
                    "--output-root", tmp_path / "outputs", "--output", "validation.json", *extra)

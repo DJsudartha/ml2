@@ -161,9 +161,16 @@ def source_map(value):
     require(isinstance(value["sources"], list) and bool(value["sources"]), "sources_required")
     seen = set()
     for source in value["sources"]:
-        fields(source, ("source_id", "kind", "version", "path", "sha256", "namespace", "layout_id", "assertions"))
-        for key in ("source_id", "namespace", "layout_id"):
+        layout_field = "layout_ids" if isinstance(source, dict) and "layout_ids" in source else "layout_id"
+        fields(source, ("source_id", "kind", "version", "path", "sha256", "namespace", layout_field, "assertions"))
+        for key in ("source_id", "namespace"):
             identifier(source[key])
+        if layout_field == "layout_ids":
+            require(source["kind"] == "consistency_selection", "layout_coverage_not_supported")
+            identifiers(source["layout_ids"])
+            require(bool(source["layout_ids"]), "empty_layout_coverage")
+        else:
+            identifier(source["layout_id"])
         require(source["source_id"] not in seen, "duplicate_source")
         seen.add(source["source_id"])
         require(source["kind"] in contract["source_kinds"] and type(source["version"]) is int
@@ -188,7 +195,8 @@ def project(source, payload, revision):
                 require(identity not in observed_games, "duplicate_game_number")
                 observed_games.add(identity)
                 gid = f"{Path(source['path']).name}::series{si}::game{gi}::{game['game_no']}"
-                rows.append((gid, game.get("liquipedia_match_id"), f"/series/{si - 1}/games/{gi - 1}"))
+                rows.append((gid, game.get("liquipedia_match_id"), f"/series/{si - 1}/games/{gi - 1}",
+                             source["layout_id"]))
     else:
         if kind == "consistency_selection":
             require(type(payload.get("version")) is int and payload["version"] == 1, "source_shape_mismatch")
@@ -202,7 +210,9 @@ def project(source, payload, revision):
         for index, game in enumerate(payload["games"]):
             require(isinstance(game, dict), "source_shape_mismatch")
             if kind == "consistency_selection":
-                require(game.get("layout_id") == source["layout_id"], "source_shape_mismatch")
+                layout = game.get("layout_id")
+                declared_layouts = source["layout_ids"] if "layout_ids" in source else [source["layout_id"]]
+                require(layout in declared_layouts, "source_shape_mismatch")
                 match = game.get("liquipedia_match_id")
             else:
                 require(type(game.get("game_no")) is int and game["game_no"] > 0, "source_shape_mismatch")
@@ -210,13 +220,14 @@ def project(source, payload, revision):
                 identity = (identifier(match), game["game_no"])
                 require(identity not in observed_games, "duplicate_game_number")
                 observed_games.add(identity)
-            rows.append((game.get("game_id"), match, f"/games/{index}"))
+                layout = source["layout_id"]
+            rows.append((game.get("game_id"), match, f"/games/{index}", layout))
     result = []
-    for gid, match, pointer in rows:
+    for gid, match, pointer, layout in rows:
         identifier(gid)
         identifier(match)
         result.append({"namespace": source["namespace"], "game_id": gid, "match_id": match,
-                       "layout_id": source["layout_id"], "whole_match": True,
+                       "layout_id": layout, "whole_match": True,
                        "source_id": source["source_id"], "source_sha256": source["sha256"],
                        "pointer": pointer, "authority_revision": revision,
                        "assertions": source["assertions"]})

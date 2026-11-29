@@ -141,7 +141,7 @@ process; it must never be supplied to ordinary agent metadata consumers or an LL
 
 | Registered kind, adapter version 1 | Producer shape and destination |
 | --- | --- |
-| `consistency_selection` | `version:1`, `games[]` containing `game_id`, `liquipedia_match_id`, matching `layout_id`; exclusion authority |
+| `consistency_selection` | `version:1`, `games[]` containing `game_id`, `liquipedia_match_id`, explicitly covered per-game `layout_id`; exclusion authority |
 | `experimental_holdout` | `schema_version:1`, `kind:prediction_free_holdout_cases`, `games[]` containing `game_id`, `match_id`, positive integer `game_no`; exclusion authority |
 | `experimental_candidates` | Same game identity fields, `kind:original_candidates_for_review`; candidate index |
 | `raw_tournament` | `series[].games[]` containing `liquipedia_match_id`, positive integer `game_no`; candidate index only |
@@ -154,6 +154,14 @@ The namespace/layout are custodian declarations, not claims of official identity
 or historical eligibility. Adapter version 1 names these structural assumptions;
 it does not invent a version field for raw tournament files. Experimental shapes
 come from inspected producer code and are not claims of upstream integration.
+
+Consistency selections may contain several per-game layouts, as their producer
+does. For that kind only, a source may replace its scalar `layout_id` with a
+nonempty, unique `layout_ids` list declaring every permitted layout. Each row keeps
+its own supplied layout; missing or undeclared layouts reject the entire export.
+Rows are never filtered to fit the declared list, and layouts are never inferred.
+The original scalar form remains supported. Other source kinds retain exactly one
+declared scalar layout. Neither declaration establishes authority or completeness.
 
 Assertions apply to every projected game in one mapped source. Reservation is
 `protected`, `reserved`, `unreserved` (candidate index only), or `unknown`.

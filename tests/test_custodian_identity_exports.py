@@ -20,9 +20,22 @@ def write_json(path, value):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run_cli(*args):
+def run_cli(*args, fixed_clock=False):
+    command = [sys.executable, "-B", "-m", "backend.scripts.export_custodian_identities", *map(str, args)]
+    if fixed_clock:
+        launcher = """
+import datetime, runpy, sys
+class FixedClock(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 1, 2, 3, 4, 5, 123456, tzinfo=tz)
+datetime.datetime = FixedClock
+sys.argv = ["custodian-export", *sys.argv[1:]]
+runpy.run_module("backend.scripts.export_custodian_identities", run_name="__main__")
+"""
+        command = [sys.executable, "-B", "-c", launcher, *map(str, args)]
     return subprocess.run(
-        [sys.executable, "-B", "-m", "backend.scripts.export_custodian_identities", *map(str, args)],
+        command,
         cwd=ROOT, capture_output=True, text=True, check=False,
     )
 
@@ -56,9 +69,9 @@ def setup_source(tmp_path):
     return source_map
 
 
-def export(tmp_path, name="bundle", *extra):
+def export(tmp_path, name="bundle", *extra, fixed_clock=False):
     return run_cli("export", "--input-root", tmp_path, "--source-map", "map.json",
-                   "--output-root", tmp_path / "outputs", "--output", name, *extra)
+                   "--output-root", tmp_path / "outputs", "--output", name, *extra, fixed_clock=fixed_clock)
 
 
 def read_bundle(tmp_path, name="bundle"):
@@ -86,6 +99,57 @@ def test_cli_derives_identity_from_mixed_holdout_without_emitting_payload(tmp_pa
     assert CANARY not in visible
     assert exclusions["envelope"]["data_origin"] == "synthetic"
     assert exclusions["envelope"]["qualification_gate_enabled"] is False
+
+
+@pytest.mark.parametrize("extra_byte", [0, 1])
+@pytest.mark.parametrize("artifact", ["exclusions.json", "candidates.json"])
+def test_serialized_bundle_artifacts_respect_the_exact_reader_byte_boundary(tmp_path, extra_byte, artifact):
+    mapping = setup_source(tmp_path)
+    if artifact == "candidates.json":
+        add_explicit_candidate(tmp_path, mapping, "first", "event", "candidate-game", "candidate-match")
+        add_explicit_candidate(tmp_path, mapping, "second", "event", "other-game", "other-match")
+        write_json(tmp_path / "map.json", mapping)
+    assert export(tmp_path, "sample", fixed_clock=True).returncode == 0
+    sample = tmp_path / "outputs/sample" / artifact
+    original = sample.read_bytes()
+    document = json.loads(original)
+    contract = document["envelope"]["contract"]
+    contract["coverage"] = []
+
+    def serialized_size():
+        return len((json.dumps(document, sort_keys=True, indent=2) + "\n").encode("utf-8"))
+
+    target = 16 * 1024 * 1024 + extra_byte
+    item_length = len("scope-000000-" + "x" * 220)
+    count = (target - serialized_size()) // (item_length + 12)
+    contract["coverage"] = [f"scope-{index:06d}-" + "x" * 220 for index in range(count)]
+    while serialized_size() > target:
+        contract["coverage"].pop()
+    gap = target - serialized_size()
+    while gap > (256 - len(contract["contract_id"])) + (256 - len(contract["coverage"][0])):
+        contract["coverage"].append(f"extra-{len(contract['coverage']):06d}-" + "x" * 220)
+        gap = target - serialized_size()
+    contract_padding = min(gap, 256 - len(contract["contract_id"]))
+    contract["contract_id"] += "x" * contract_padding
+    contract["coverage"][0] += "x" * (gap - contract_padding)
+    assert serialized_size() == target
+    mapping["contract"] = contract
+    write_json(tmp_path / "map.json", mapping)
+    assert (tmp_path / "map.json").stat().st_size < 16 * 1024 * 1024
+
+    result = export(tmp_path, "boundary", fixed_clock=True)
+
+    if extra_byte:
+        assert result.returncode == 1
+        assert json.loads(result.stdout)["failure_codes"] == ["output_too_large"]
+        assert not (tmp_path / "outputs/boundary").exists()
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        bundle = tmp_path / "outputs/boundary"
+        assert (bundle / artifact).stat().st_size == target
+        assert all(path.stat().st_size <= 16 * 1024 * 1024 for path in bundle.iterdir())
+        assert validate(tmp_path, "outputs/boundary").returncode == 0
+    assert sample.read_bytes() == original
 
 
 @pytest.mark.parametrize(("kind", "payload", "expected_id", "pointer", "artifact"), [
@@ -528,6 +592,102 @@ def test_namespace_collision_preserves_rich_report_without_narrow_registry(tmp_p
     assert "narrow_registry_namespace_unrepresentable" in report["blockers"]
     assert report["narrow_registry_available"] is False
     assert not (tmp_path / "outputs/registry.json").exists()
+
+
+def add_explicit_candidate(tmp_path, mapping, source_id, namespace, game, match, *, reason="development",
+                           protected=False, aliases=()):
+    if namespace not in mapping["contract"]["namespaces"]:
+        mapping["contract"]["namespaces"].append(namespace)
+    if "experimental_candidates" not in mapping["contract"]["source_kinds"]:
+        mapping["contract"]["source_kinds"].append("experimental_candidates")
+    payload = {"schema_version": 1, "kind": "original_candidates_for_review",
+               "games": [{"game_id": game, "match_id": match, "game_no": 1, "labels": CANARY}]}
+    path = f"{source_id}.json"
+    mapping["sources"].append({
+        "source_id": source_id, "kind": "experimental_candidates", "version": 1,
+        "path": path, "sha256": write_json(tmp_path / path, payload), "namespace": namespace,
+        "layout_id": f"{source_id}-layout", "assertions": {
+            "reservation": "protected" if protected else "unreserved", "exposure": ["development"],
+            "reason": reason, "lineage": "none", "aliases": list(aliases), "predecessors": [], "successors": [],
+        },
+    })
+
+
+@pytest.mark.parametrize("pair", ["exclusion_candidate", "candidate_candidate"])
+@pytest.mark.parametrize("field", ["game_id", "match_id"])
+@pytest.mark.parametrize("already_blocked", [False, True])
+def test_bare_identity_collisions_include_both_projections_before_filtering(tmp_path, pair, field, already_blocked):
+    mapping = setup_source(tmp_path)
+    if pair == "exclusion_candidate":
+        first_game, first_match = "event::match-1::game1", "match-1"
+    else:
+        first_game, first_match = "candidate-game", "candidate-match"
+        add_explicit_candidate(tmp_path, mapping, "first", "event", first_game, first_match)
+    add_explicit_candidate(tmp_path, mapping, "second", "other",
+                           first_game if field == "game_id" else "other-game",
+                           first_match if field == "match_id" else "other-match", protected=already_blocked)
+    write_json(tmp_path / "map.json", mapping)
+    result = export(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    result = validate(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads((tmp_path / "outputs/validation.json").read_text())
+    assert "narrow_registry_namespace_unrepresentable" in report["blockers"]
+    assert report["narrow_registry_available"] is False
+    assert all(row["blocked"] for row in report["candidate_dispositions"])
+    rows = read_bundle(tmp_path)["records"] + json.loads(
+        (tmp_path / "outputs/bundle/candidates.json").read_text())["records"]
+    assert {(row["namespace"], row[field]) for row in rows if row[field] == (
+        first_game if field == "game_id" else first_match)} == {
+            ("event", first_game if field == "game_id" else first_match),
+            ("other", first_game if field == "game_id" else first_match),
+        }
+    result = run_cli("validate", "--input-root", tmp_path, "--bundle", "outputs/bundle",
+                     "--output-root", tmp_path / "outputs", "--output", "registry-check.json",
+                     "--registry-output", "registry.json")
+    assert result.returncode != 0 and "narrow_registry_unavailable" in result.stdout
+    assert not (tmp_path / "outputs/registry.json").exists()
+
+
+@pytest.mark.parametrize("same_match", [False, True])
+def test_noncolliding_candidate_identities_keep_narrow_output_usable(tmp_path, same_match):
+    mapping = setup_source(tmp_path)
+    add_explicit_candidate(tmp_path, mapping, "first", "event", "candidate-game", "candidate-match")
+    add_explicit_candidate(tmp_path, mapping, "second", "event" if same_match else "other",
+                           "other-game", "candidate-match" if same_match else "other-match")
+    write_json(tmp_path / "map.json", mapping)
+    assert export(tmp_path).returncode == 0
+    result = validate(tmp_path, "outputs/bundle", "--registry-output", "registry.json")
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads((tmp_path / "outputs/validation.json").read_text())
+    assert report["blockers"] == []
+    assert report["narrow_registry_available"] is True
+    assert all(not row["blocked"] for row in report["candidate_dispositions"])
+
+
+@pytest.mark.parametrize("reason", ["retired_holdout", "reserved_evaluation", "development"])
+@pytest.mark.parametrize("connected", [False, True])
+def test_candidate_positive_reasons_restrict_the_whole_connected_identity(tmp_path, reason, connected):
+    mapping = setup_source(tmp_path)
+    add_explicit_candidate(tmp_path, mapping, "first", "event", "candidate-game", "candidate-match", reason=reason)
+    if connected:
+        add_explicit_candidate(tmp_path, mapping, "second", "event", "other-game", "other-match",
+                               aliases=[{"namespace": "event", "match_id": "candidate-match"}])
+    write_json(tmp_path / "map.json", mapping)
+    result = export(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert validate(tmp_path).returncode == 0
+    report = json.loads((tmp_path / "outputs/validation.json").read_text())
+    restricted = reason != "development"
+    assert all(row["blocked"] is restricted for row in report["candidate_dispositions"])
+    assert all(("historical_reservation" in row["reasons"]) is restricted
+               for row in report["candidate_dispositions"])
+    assert ("narrow_registry_candidate_restriction_unrepresentable" in report["blockers"]) is restricted
+    assert report["narrow_registry_available"] is (not restricted and not connected)
+    rows = json.loads((tmp_path / "outputs/bundle/candidates.json").read_text())["records"]
+    assert rows[0]["assertions"]["reason"] == reason
+    assert rows[0]["assertions"]["reservation"] == "unreserved"
+    assert rows[0]["assertions"]["lineage"] == "none"
 
 
 def test_same_namespace_historical_layout_conflict_is_still_rejected(tmp_path):

@@ -47,8 +47,11 @@ python -B -m backend.scripts.export_custodian_identities validate `
 The shared envelope also commits both record projections, so the exclusion-file
 hash binds candidate history. A validator opens only these three fixed metadata
 files and an explicitly supplied previous bundle, never their mixed sources.
-Inputs are size-bounded; duplicate JSON keys and nonstandard JSON constants are
-rejected. Traversal, symlink/junction components, and overwrites are rejected.
+Each JSON input and each serialized bundle artifact is limited to 16 MiB.
+The writer checks the exact UTF-8 bytes, including formatting and the final
+newline, for every artifact before creating the output directory. Duplicate JSON
+keys and nonstandard JSON constants are rejected. Traversal, symlink/junction
+components, and overwrites are rejected.
 An interrupted directory is retained rather than overwritten or deleted; without
 its valid receipt and paired projections it is not a valid bundle.
 
@@ -67,6 +70,15 @@ narrow contract; the exporter does not invent them. They are never
 silently omitted or remapped. The richer projections and report remain usable
 for custody review. Restrictions recorded only in the candidate projection also
 withhold the narrow output rather than being omitted from its exclusions.
+Before computing candidate availability, both complete rich projections are
+checked for distinct qualified `(namespace, game_id)` or `(namespace, match_id)`
+identities collapsing to the same bare game or match ID used by the legacy
+consumer. Such collisions block candidate availability and withhold the registry;
+already blocked candidates still participate. Different layouts, source records,
+and revisions of the same qualified identity do not create namespace collisions.
+Known `reserved_evaluation` and `retired_holdout` reasons independently restrict
+the whole connected match, even alongside `unreserved` reservation or `none`
+lineage declarations. Candidate-only restrictions still withhold the registry.
 Repeated historical records use one truthful historical
 reason per game in the narrow registry while retaining all history in the richer
 artifacts. Ordinary protected/reserved records adapt with their truthful

@@ -128,11 +128,17 @@ jobs:
       - name: Prove exporter and released-validator boundaries with unsafe controls
         run: python -m backend.scripts.prove_exporter_isolation prove --output "$RUNNER_TEMP/exporter-isolation.json"
 
+      - name: Prove authorized execution using wholly synthetic files and fictional approvals
+        run: python -m backend.scripts.authorized_custodian_execution prove-fixture --output "$RUNNER_TEMP/authorized-custodian-execution.json"
+
       - name: Show synthetic exporter proof report
         if: always()
         run: |
           if [ -f "$RUNNER_TEMP/exporter-isolation.json" ]; then
             cat "$RUNNER_TEMP/exporter-isolation.json"
+          fi
+          if [ -f "$RUNNER_TEMP/authorized-custodian-execution.json" ]; then
+            cat "$RUNNER_TEMP/authorized-custodian-execution.json"
           fi
 
   docker:

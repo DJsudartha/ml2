@@ -1,10 +1,16 @@
 # Custodian identity export
 
 This stdlib CLI derives identities from directly mapped producer files. It does
-not require an already-extracted identity inventory. Implementation and tests are
-synthetic-only: maps declaring `data_origin: real` are rejected. That declaration
+not require an already-extracted identity inventory. Ordinary `export` and `validate`
+remain synthetic-only: maps declaring `data_origin: real` are rejected. That declaration
 is a phase guard, not proof that bytes are synthetic or an isolation mechanism.
 Do not point this command at real protected sources under the present approval.
+
+The separate [authorized execution supervisor](authorized-custodian-execution.md)
+adds an honest privileged-input path with exact external execution-record bindings
+and inspected runtime controls. Its implementation/tests use wholly synthetic
+files and fictional approvals. No actual source inventory or real run is approved
+by implementing that capability or passing its synthetic proof.
 
 The approved cadence is initial and material source-authority/coverage contract
 review by the custodian, followed by automatic validated versioned refreshes within the
@@ -153,7 +159,7 @@ process; it must never be supplied to ordinary agent metadata consumers or an LL
 
 | Registered kind, adapter version 1 | Producer shape and destination |
 | --- | --- |
-| `consistency_selection` | `version:1`, `games[]` containing `game_id`, `liquipedia_match_id`, explicitly covered per-game `layout_id`; exclusion authority |
+| `consistency_selection` | `version:1` or `version:2`, `games[]` containing `game_id`, `liquipedia_match_id`, explicitly covered per-game `layout_id`; exclusion authority |
 | `experimental_holdout` | `schema_version:1`, `kind:prediction_free_holdout_cases`, `games[]` containing `game_id`, `match_id`, positive integer `game_no`; exclusion authority |
 | `experimental_candidates` | Same game identity fields, `kind:original_candidates_for_review`; candidate index |
 | `raw_tournament` | `series[].games[]` containing `liquipedia_match_id`, positive integer `game_no`; candidate index only |
@@ -172,7 +178,11 @@ does. For that kind only, a source may replace its scalar `layout_id` with a
 nonempty, unique `layout_ids` list declaring every permitted layout. Each row keeps
 its own supplied layout; missing or undeclared layouts reject the entire export.
 Rows are never filtered to fit the declared list, and layouts are never inferred.
-The original scalar form remains supported. Other source kinds retain exactly one
+The list is a permitted-layout allowlist: not every declared layout must occur,
+and it does not assert observed source coverage.
+Consistency producer payload versions 1 and 2 use the same identity fields;
+boolean, noninteger and unsupported versions reject. Source-map adapter version
+remains 1. The original scalar form remains supported. Other source kinds retain exactly one
 declared scalar layout. Neither declaration establishes authority or completeness.
 
 Assertions apply to every projected game in one mapped source. Reservation is
@@ -193,6 +203,10 @@ Protected/reserved and retired identities block every related candidate match,
 including aliases and predecessors/successors. Unresolved authority/exposure or
 coverage conservatively blocks the whole declared run, without claiming a more
 precise affected scope than the assertions establish.
+The positive reasons `retired_holdout` and `reserved_evaluation` independently
+retain that restriction, even alongside `reservation: unreserved` and
+`lineage: none`. Candidate-source restrictions withhold the narrow registry rather
+than becoming authoritative exclusion entries or silently disappearing.
 
 ## Refresh continuity and limits
 
@@ -249,6 +263,14 @@ CLI with only those metadata files and code mounted. It must be unable to read t
 original mixed source. Its unsafe control mounts that synthetic source as the
 forbidden canary and must detect its actual bytes before validation. The mixed
 producer payload is never mounted into the restricted validator container.
+
+An authorized projection rejection keeps the fixed `restricted_projection_failed`
+code and adds `failure_phase: restricted_projection`. `worker_failure_code` contains
+only a single explicitly allowlisted worker code, or `unavailable_or_unrecognized`;
+raw child output, exception text, paths and arbitrary fields are discarded. The
+existing `source_hash_mismatch` rejection remains unchanged. These diagnostics do
+not establish whether source bytes were read or their hash matched. Rejection
+publishes no bundle and does not authorize another source attempt.
 
 All four containers use the same resolved image ID: UID/GID 65534, no network or
 IPC, dropped capabilities, no-new-privileges, read-only root/code/inputs, bounded

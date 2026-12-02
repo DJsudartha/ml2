@@ -138,6 +138,15 @@ inspection. Only the current supervisor reports `current_runtime_inspection_perf
 and `runtime_isolation_verified` after inspecting both current containers.
 Human identity, completeness and both qualification gates remain unestablished/false.
 
+Unexpected supervisor exceptions retain `execution_input_or_output_invalid` and
+report one fixed `failure_phase`: `supervisor_bindings`, `supervisor_runtime_setup`,
+`supervisor_staging`, `supervisor_projection`, `supervisor_metadata_validation`,
+`supervisor_publication`, or `supervisor_cleanup`. The phase identifies the current
+supervisor operation, including its runtime cleanup; it does not establish whether
+source bytes were opened or read. Exception text, paths and runtime output are never
+included. Parsed worker rejections keep their existing `restricted_projection`
+phase and allowlisted worker code; `source_hash_mismatch` remains unchanged.
+
 ## Quarantine, accepted scope and history
 
 `partial_quarantine` initially permits authority sources only (`experimental_holdout`

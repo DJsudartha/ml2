@@ -24,6 +24,18 @@ WORKER_FAILURE_CODES = {
     "source_shape_mismatch", "invalid_identifier", "input_too_large", "output_too_large",
     "duplicate_json_key", "invalid_json_constant", "invalid_document", "execution_input_or_output_invalid",
 }
+SUPERVISOR_FAILURE_PHASES = {
+    "supervisor_bindings", "supervisor_runtime_setup", "supervisor_staging", "supervisor_projection",
+    "supervisor_metadata_validation", "supervisor_publication", "supervisor_cleanup",
+}
+
+
+class SupervisorFailure(identities.ExportError):
+    """Keep unexpected supervisor errors opaque while identifying a fixed operation."""
+
+    def __init__(self, phase):
+        super().__init__("execution_input_or_output_invalid")
+        self.diagnostics = {"failure_phase": phase if phase in SUPERVISOR_FAILURE_PHASES else "unavailable_or_unrecognized"}
 
 
 class ProjectionFailure(identities.ExportError):
@@ -463,89 +475,102 @@ def stage_bundle(directory, artifacts):
 
 
 def project_authorized(args, *, fixture_proof=False, unsafe_canary=None, unsafe_stage=None):
-    package, package_hash, record, mapping, _, acceptance, paths, target = packet(args)
-    identities.require((record["basis"] == "fictional_fixture") == fixture_proof,
-                       "fictional_record_cannot_authorize_execution")
-    code = verify_code(package)
-    docker = shutil.which("docker")
-    identities.require(sys.platform == "linux" and docker is not None, "linux_isolation_runtime_required")
-    version = json.loads(runtime.execute([docker, "version", "--format", "{{json .}}"]))
-    identities.require(version["Server"]["Os"] == "linux", "linux_isolation_runtime_required")
-    image = json.loads(runtime.execute([docker, "image", "inspect", package["image_id"]]))[0]
-    identities.require(image["Id"] == package["image_id"] and bool(image.get("RepoDigests")), "image_binding_mismatch")
-    # The package and record have already been verified. No source file has been opened.
-    with tempfile.TemporaryDirectory(prefix="custodian-runtime-", dir=target.parent) as directory:
-        staging = Path(directory)
-        for name, raw in code.items():
-            path = staging / "code" / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(raw)
-        metadata = staging / "meta"
-        metadata.mkdir()
-        for name, raw in (("package.json", identities.encoded(package)), ("authorization.json", identities.encoded(record)),
-                          ("map.json", Path(package["source_map"]["path"]).read_bytes())):
-            (metadata / name).write_bytes(raw)
-        if acceptance is not None:
-            (metadata / "coverage.json").write_bytes(identities.encoded(acceptance))
-        if package["previous_bundle"]:
-            previous = previous_bundle(package["previous_bundle"])
-            revision_continuity(mapping, previous, acceptance)
-            old_path = Path(package["previous_bundle"]["path"])
-            (metadata / "previous").mkdir()
-            for name in (*ARTIFACTS, "execution.json"):
-                (metadata / "previous" / name).write_bytes((old_path / name).read_bytes())
-        else:
-            identities.require(mapping["previous_authority_sha256"] is None, "previous_export_required")
-        mounts = {"/code": staging / "code", "/meta": metadata}
-        for mount, path in zip(package["mounts"], paths):
-            identities.require(path.is_file() and path.stat().st_size <= 16 * 1024 * 1024, "source_unavailable_or_too_large")
-            mounts[mount["target"]] = path
-        if unsafe_stage == "export":
-            identities.require(record["basis"] == "fictional_fixture" and unsafe_canary is not None,
-                               "unsafe_control_fixture_only")
-            mounts["/forbidden/canary.json"] = unsafe_canary
-        command = ["-B", "-m", "backend.scripts.authorized_custodian_execution", "_project",
-                   "--package", "/meta/package.json", "--authorization", "/meta/authorization.json",
-                   "--authorization-sha256", args.authorization_sha256]
+    phase = "supervisor_bindings"
+    try:
+        package, package_hash, record, mapping, _, acceptance, paths, target = packet(args)
+        identities.require((record["basis"] == "fictional_fixture") == fixture_proof,
+                           "fictional_record_cannot_authorize_execution")
+        code = verify_code(package)
+        phase = "supervisor_runtime_setup"
+        docker = shutil.which("docker")
+        identities.require(sys.platform == "linux" and docker is not None, "linux_isolation_runtime_required")
+        version = json.loads(runtime.execute([docker, "version", "--format", "{{json .}}"]))
+        identities.require(version["Server"]["Os"] == "linux", "linux_isolation_runtime_required")
+        image = json.loads(runtime.execute([docker, "image", "inspect", package["image_id"]]))[0]
+        identities.require(image["Id"] == package["image_id"] and bool(image.get("RepoDigests")), "image_binding_mismatch")
+        # The package and record have already been verified. No source file has been opened.
+        phase = "supervisor_staging"
+        with tempfile.TemporaryDirectory(prefix="custodian-runtime-", dir=target.parent) as directory:
+            staging = Path(directory)
+            for name, raw in code.items():
+                path = staging / "code" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(raw)
+            metadata = staging / "meta"
+            metadata.mkdir()
+            for name, raw in (("package.json", identities.encoded(package)), ("authorization.json", identities.encoded(record)),
+                              ("map.json", Path(package["source_map"]["path"]).read_bytes())):
+                (metadata / name).write_bytes(raw)
+            if acceptance is not None:
+                (metadata / "coverage.json").write_bytes(identities.encoded(acceptance))
+            if package["previous_bundle"]:
+                previous = previous_bundle(package["previous_bundle"])
+                revision_continuity(mapping, previous, acceptance)
+                old_path = Path(package["previous_bundle"]["path"])
+                (metadata / "previous").mkdir()
+                for name in (*ARTIFACTS, "execution.json"):
+                    (metadata / "previous" / name).write_bytes((old_path / name).read_bytes())
+            else:
+                identities.require(mapping["previous_authority_sha256"] is None, "previous_export_required")
+            mounts = {"/code": staging / "code", "/meta": metadata}
+            for mount, path in zip(package["mounts"], paths):
+                identities.require(path.is_file() and path.stat().st_size <= 16 * 1024 * 1024, "source_unavailable_or_too_large")
+                mounts[mount["target"]] = path
+            if unsafe_stage == "export":
+                identities.require(record["basis"] == "fictional_fixture" and unsafe_canary is not None,
+                                   "unsafe_control_fixture_only")
+                mounts["/forbidden/canary.json"] = unsafe_canary
+            command = ["-B", "-m", "backend.scripts.authorized_custodian_execution", "_project",
+                       "--package", "/meta/package.json", "--authorization", "/meta/authorization.json",
+                       "--authorization-sha256", args.authorization_sha256]
 
-        def inspected(configuration_hash, boundary):
-            (metadata / "runtime.json").write_bytes(identities.encoded({"package_sha256": package_hash,
-                "authorization_sha256": args.authorization_sha256, "runtime_configuration_sha256": configuration_hash}))
+            def inspected(configuration_hash, boundary):
+                (metadata / "runtime.json").write_bytes(identities.encoded({"package_sha256": package_hash,
+                    "authorization_sha256": args.authorization_sha256, "runtime_configuration_sha256": configuration_hash}))
 
-        observed, boundary = runtime.inspected_container(docker, package["image_id"], mounts, command, before_start=inspected)
-        if unsafe_stage == "export":
-            return checked_unsafe_control(observed, unsafe_canary)
-        if observed.get("failure_codes") == ["source_hash_mismatch"]:
-            raise identities.ExportError("source_hash_mismatch")
-        if not (observed["exit_code"] == 0 and observed["attach_exit_code"] == 0
-                and all(observed.get("physical", {}).values()) and bool(observed.get("physical"))):
-            raise ProjectionFailure(observed)
-        stage_bundle(staging / "bundle", observed["artifacts"])
-        receipt_hash = identities.digest(observed["artifacts"]["receipt.json"].encode())
-        released_documents(staging, "bundle", args.authorization_sha256, receipt_hash)
-        validator_mounts = {"/code": staging / "code", "/inputs/bundle": staging / "bundle"}
-        if unsafe_stage == "validate":
-            identities.require(record["basis"] == "fictional_fixture" and unsafe_canary is not None,
-                               "unsafe_control_fixture_only")
-            validator_mounts["/forbidden/source.json"] = unsafe_canary
-        validation, validator_boundary = runtime.inspected_container(docker, package["image_id"], validator_mounts,
-            ["-B", "-m", "backend.scripts.authorized_custodian_execution", "_validate", "--input-root", "/inputs",
-             "--authorization-sha256", args.authorization_sha256, "--receipt-sha256", receipt_hash])
-        if unsafe_stage == "validate":
-            return checked_unsafe_control(validation, unsafe_canary)
-        identities.require(validation["exit_code"] == 0 and validation["attach_exit_code"] == 0,
-                           "restricted_metadata_validation_failed")
-        report = validation["report"]
-        report.update(current_runtime_inspection_performed=True, runtime_isolation_verified=True,
-                      entry_point="project_authorized",
-                      source_revision=package["code_revision"], image_id=package["image_id"],
-                      runtime={"client_version": version["Client"]["Version"], "server_version": version["Server"]["Version"]},
-                      projection_configuration=boundary, validator_configuration=validator_boundary)
-        stage_bundle(target, observed["artifacts"])
-        (target / "validation.json").write_bytes(identities.encoded(report))
-        if validation["registry"] is not None:
-            (target / "registry.json").write_bytes(identities.encoded(validation["registry"]))
-    return report
+            phase = "supervisor_projection"
+            observed, boundary = runtime.inspected_container(docker, package["image_id"], mounts, command, before_start=inspected)
+            if unsafe_stage == "export":
+                return checked_unsafe_control(observed, unsafe_canary)
+            if observed.get("failure_codes") == ["source_hash_mismatch"]:
+                raise identities.ExportError("source_hash_mismatch")
+            if not (observed["exit_code"] == 0 and observed["attach_exit_code"] == 0
+                    and all(observed.get("physical", {}).values()) and bool(observed.get("physical"))):
+                raise ProjectionFailure(observed)
+            phase = "supervisor_staging"
+            stage_bundle(staging / "bundle", observed["artifacts"])
+            receipt_hash = identities.digest(observed["artifacts"]["receipt.json"].encode())
+            released_documents(staging, "bundle", args.authorization_sha256, receipt_hash)
+            validator_mounts = {"/code": staging / "code", "/inputs/bundle": staging / "bundle"}
+            if unsafe_stage == "validate":
+                identities.require(record["basis"] == "fictional_fixture" and unsafe_canary is not None,
+                                   "unsafe_control_fixture_only")
+                validator_mounts["/forbidden/source.json"] = unsafe_canary
+            phase = "supervisor_metadata_validation"
+            validation, validator_boundary = runtime.inspected_container(docker, package["image_id"], validator_mounts,
+                ["-B", "-m", "backend.scripts.authorized_custodian_execution", "_validate", "--input-root", "/inputs",
+                 "--authorization-sha256", args.authorization_sha256, "--receipt-sha256", receipt_hash])
+            if unsafe_stage == "validate":
+                return checked_unsafe_control(validation, unsafe_canary)
+            identities.require(validation["exit_code"] == 0 and validation["attach_exit_code"] == 0,
+                               "restricted_metadata_validation_failed")
+            phase = "supervisor_publication"
+            report = validation["report"]
+            report.update(current_runtime_inspection_performed=True, runtime_isolation_verified=True,
+                          entry_point="project_authorized",
+                          source_revision=package["code_revision"], image_id=package["image_id"],
+                          runtime={"client_version": version["Client"]["Version"], "server_version": version["Server"]["Version"]},
+                          projection_configuration=boundary, validator_configuration=validator_boundary)
+            stage_bundle(target, observed["artifacts"])
+            (target / "validation.json").write_bytes(identities.encoded(report))
+            if validation["registry"] is not None:
+                (target / "registry.json").write_bytes(identities.encoded(validation["registry"]))
+            phase = "supervisor_cleanup"
+        return report
+    except identities.ExportError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError, subprocess.SubprocessError):
+        raise SupervisorFailure(phase) from None
 
 
 def checked_unsafe_control(observed, canary):
@@ -722,7 +747,7 @@ def main():
         else:
             report = project_authorized(args)
     except identities.ExportError as exc:
-        diagnostics = exc.diagnostics if isinstance(exc, ProjectionFailure) else {}
+        diagnostics = exc.diagnostics if isinstance(exc, (ProjectionFailure, SupervisorFailure)) else {}
         print(json.dumps({"status": "rejected", "failure_codes": [str(exc)], **diagnostics, **identities.LIMITATIONS}))
         return 1
     except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError, subprocess.SubprocessError):

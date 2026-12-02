@@ -680,7 +680,7 @@ def test_fictional_record_cannot_authorize_public_real_execution(tmp_path):
     assert not audit.exists()
 
 
-def projection_failure_cli(tmp_path, observation):
+def projection_failure_cli(tmp_path, observation, *, fault=None):
     """Exercise the public supervisor CLI with only synthetic Git/Docker responses."""
     from backend.scripts.prove_exporter_isolation import SOURCE_NAMES
 
@@ -696,7 +696,7 @@ import json, runpy, subprocess, sys
 from pathlib import Path
 from unittest.mock import patch
 from backend.scripts.prove_selector_isolation import LIMITS, TMPFS
-observation, arguments = json.loads(sys.argv[1]), sys.argv[2:]
+observation, fault, arguments = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3:]
 created = None
 def process(command, **kwargs):
     global created
@@ -704,6 +704,8 @@ def process(command, **kwargs):
         raw = Path(command[2].split(":", 1)[1]).read_bytes().replace(b"\\r\\n", b"\\n")
         return subprocess.CompletedProcess(command, 0, raw, b"")
     assert command[0] == "synthetic-docker", command
+    if fault == "runtime_setup" and command[1] == "version":
+        raise OSError("C:/SYNTHETIC_PRIVATE_PATH SYNTHETIC_MIXED_PAYLOAD_DO_NOT_RELEASE")
     if command[1] == "version":
         value = {"Server": {"Os": "linux"}}
     elif command[1:3] == ["image", "inspect"]:
@@ -728,9 +730,13 @@ def process(command, **kwargs):
                        "Cmd": created[image_index + 1:], "Entrypoint": ["python"], "Env": []},
             "Mounts": mounts}]
     elif command[1:3] == ["start", "--attach"]:
+        if fault == "projection_start":
+            raise OSError("C:/SYNTHETIC_PRIVATE_PATH SYNTHETIC_MIXED_PAYLOAD_DO_NOT_RELEASE")
         return subprocess.CompletedProcess(command, 1, json.dumps(observation),
                                            "SYNTHETIC_STDERR_DO_NOT_RELEASE")
     elif command[1] == "rm":
+        if fault == "projection_cleanup":
+            raise OSError("C:/SYNTHETIC_PRIVATE_PATH SYNTHETIC_MIXED_PAYLOAD_DO_NOT_RELEASE")
         value = None
     else:
         raise AssertionError(command)
@@ -739,10 +745,40 @@ sys.argv = ["custodian", *arguments]
 with patch("subprocess.run", process), patch("shutil.which", return_value="synthetic-docker"), patch.object(sys, "platform", "linux"):
     runpy.run_module("backend.scripts.authorized_custodian_execution", run_name="__main__")
 """
-    result = subprocess.run([sys.executable, "-B", "-c", launcher, json.dumps(observation),
+    result = subprocess.run([sys.executable, "-B", "-c", launcher, json.dumps(observation), str(fault),
         "project-authorized", "--package", str(packet[0]), "--authorization", str(packet[1]),
         "--authorization-sha256", pin], cwd=ROOT, capture_output=True, text=True, timeout=30, check=False)
     return result, Path(packet[3]["output_root"]) / packet[3]["output"]
+
+
+def test_supervisor_runtime_setup_failure_reports_a_fixed_phase_without_private_details(tmp_path):
+    result, bundle = projection_failure_cli(tmp_path, {}, fault="runtime_setup")
+    assert result.returncode == 1
+    report = json.loads(result.stdout)
+    assert report["failure_codes"] == ["execution_input_or_output_invalid"]
+    assert report["failure_phase"] == "supervisor_runtime_setup"
+    assert report["qualification_gate_enabled"] is False
+    assert report["draft_quality_gate_enabled"] is False
+    assert "source_read_state" not in report
+    assert not bundle.exists()
+    assert all(value not in result.stdout + result.stderr for value in (
+        MARKER, "SYNTHETIC_PRIVATE_PATH", "Traceback"))
+
+
+@pytest.mark.parametrize("fault", ["projection_start", "projection_cleanup"])
+def test_supervisor_projection_runtime_failure_does_not_claim_source_read_state(tmp_path, fault):
+    result, bundle = projection_failure_cli(tmp_path, {"failure_codes": ["source_shape_mismatch"]}, fault=fault)
+    assert result.returncode == 1
+    report = json.loads(result.stdout)
+    assert report["failure_codes"] == ["execution_input_or_output_invalid"]
+    assert report["failure_phase"] == "supervisor_projection"
+    assert report["qualification_gate_enabled"] is False
+    assert report["draft_quality_gate_enabled"] is False
+    assert "source_read_state" not in report
+    assert "worker_failure_code" not in report
+    assert not bundle.exists()
+    assert all(value not in result.stdout + result.stderr for value in (
+        MARKER, "SYNTHETIC_PRIVATE_PATH", "SYNTHETIC_STDERR_DO_NOT_RELEASE", "Traceback"))
 
 
 def test_projection_rejection_preserves_only_fixed_worker_diagnostics(tmp_path):

@@ -19,6 +19,22 @@ from backend.scripts import export_custodian_identities as identities
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = ("exclusions.json", "candidates.json", "receipt.json")
 MODES = {"partial_quarantine", "accepted_contract"}
+WORKER_FAILURE_CODES = {
+    "worker_boundary_observation_failed", "runtime_binding_mismatch", "code_binding_mismatch",
+    "source_shape_mismatch", "invalid_identifier", "input_too_large", "output_too_large",
+    "duplicate_json_key", "invalid_json_constant", "invalid_document", "execution_input_or_output_invalid",
+}
+
+
+class ProjectionFailure(identities.ExportError):
+    """Release fixed diagnostics only; the child response may contain source data."""
+
+    def __init__(self, observed):
+        super().__init__("restricted_projection_failed")
+        codes = observed.get("failure_codes")
+        code = codes[0] if isinstance(codes, list) and len(codes) == 1 else None
+        self.diagnostics = {"failure_phase": "restricted_projection", "worker_failure_code": (
+            code if isinstance(code, str) and code in WORKER_FAILURE_CODES else "unavailable_or_unrecognized")}
 
 
 def authorization(path, expected):
@@ -501,9 +517,9 @@ def project_authorized(args, *, fixture_proof=False, unsafe_canary=None, unsafe_
             return checked_unsafe_control(observed, unsafe_canary)
         if observed.get("failure_codes") == ["source_hash_mismatch"]:
             raise identities.ExportError("source_hash_mismatch")
-        identities.require(observed["exit_code"] == 0 and observed["attach_exit_code"] == 0
-                           and all(observed.get("physical", {}).values()) and bool(observed.get("physical")),
-                           "restricted_projection_failed")
+        if not (observed["exit_code"] == 0 and observed["attach_exit_code"] == 0
+                and all(observed.get("physical", {}).values()) and bool(observed.get("physical"))):
+            raise ProjectionFailure(observed)
         stage_bundle(staging / "bundle", observed["artifacts"])
         receipt_hash = identities.digest(observed["artifacts"]["receipt.json"].encode())
         released_documents(staging, "bundle", args.authorization_sha256, receipt_hash)
@@ -706,7 +722,8 @@ def main():
         else:
             report = project_authorized(args)
     except identities.ExportError as exc:
-        print(json.dumps({"status": "rejected", "failure_codes": [str(exc)], **identities.LIMITATIONS}))
+        diagnostics = exc.diagnostics if isinstance(exc, ProjectionFailure) else {}
+        print(json.dumps({"status": "rejected", "failure_codes": [str(exc)], **diagnostics, **identities.LIMITATIONS}))
         return 1
     except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError, subprocess.SubprocessError):
         print(json.dumps({"status": "rejected", "failure_codes": ["execution_input_or_output_invalid"], **identities.LIMITATIONS}))

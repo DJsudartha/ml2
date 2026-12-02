@@ -264,6 +264,14 @@ original mixed source. Its unsafe control mounts that synthetic source as the
 forbidden canary and must detect its actual bytes before validation. The mixed
 producer payload is never mounted into the restricted validator container.
 
+An authorized projection rejection keeps the fixed `restricted_projection_failed`
+code and adds `failure_phase: restricted_projection`. `worker_failure_code` contains
+only a single explicitly allowlisted worker code, or `unavailable_or_unrecognized`;
+raw child output, exception text, paths and arbitrary fields are discarded. The
+existing `source_hash_mismatch` rejection remains unchanged. These diagnostics do
+not establish whether source bytes were read or their hash matched. Rejection
+publishes no bundle and does not authorize another source attempt.
+
 All four containers use the same resolved image ID: UID/GID 65534, no network or
 IPC, dropped capabilities, no-new-privileges, read-only root/code/inputs, bounded
 temporary output, 128 MiB memory, one CPU, 32 processes, bounded open files/file

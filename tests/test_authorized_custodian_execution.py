@@ -680,6 +680,118 @@ def test_fictional_record_cannot_authorize_public_real_execution(tmp_path):
     assert not audit.exists()
 
 
+def projection_failure_cli(tmp_path, observation):
+    """Exercise the public supervisor CLI with only synthetic Git/Docker responses."""
+    from backend.scripts.prove_exporter_isolation import SOURCE_NAMES
+
+    packet = setup_packet(tmp_path)
+    packet[3]["code_sha256"] = {name: hashlib.sha256(
+        (ROOT / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest() for name in SOURCE_NAMES}
+    packet = reseal(packet)
+    record = json.loads(packet[1].read_bytes())
+    record["basis"] = "external_operator"  # Entirely invented negative test record.
+    pin = write(packet[1], record)
+    launcher = """
+import json, runpy, subprocess, sys
+from pathlib import Path
+from unittest.mock import patch
+from backend.scripts.prove_selector_isolation import LIMITS, TMPFS
+observation, arguments = json.loads(sys.argv[1]), sys.argv[2:]
+created = None
+def process(command, **kwargs):
+    global created
+    if command[:2] == ["git", "show"]:
+        raw = Path(command[2].split(":", 1)[1]).read_bytes().replace(b"\\r\\n", b"\\n")
+        return subprocess.CompletedProcess(command, 0, raw, b"")
+    assert command[0] == "synthetic-docker", command
+    if command[1] == "version":
+        value = {"Server": {"Os": "linux"}}
+    elif command[1:3] == ["image", "inspect"]:
+        value = [{"Id": command[3], "RepoDigests": ["synthetic@sha256:" + "b" * 64]}]
+    elif command[1] == "create":
+        created = command
+        value = None
+    elif command[1] == "inspect" and "--format" in command:
+        value = {"Running": False, "OOMKilled": False, "Error": "", "ExitCode": 1}
+    elif command[1] == "inspect":
+        image_index = created.index("sha256:" + "b" * 64)
+        mounts = []
+        for index, part in enumerate(created):
+            if part == "--mount":
+                fields = dict(item.split("=", 1) for item in created[index + 1].split(",") if "=" in item)
+                mounts.append({"Type": "bind", "RW": False, "Source": fields["source"],
+                               "Destination": fields["target"]})
+        value = [{"HostConfig": {**LIMITS, "Tmpfs": TMPFS, "Binds": None, "Ulimits": [
+            {"Name": "fsize", "Soft": 1048576, "Hard": 1048576},
+            {"Name": "nofile", "Soft": 64, "Hard": 64}]},
+            "Config": {"User": "65534:65534", "Image": created[image_index], "WorkingDir": "/code",
+                       "Cmd": created[image_index + 1:], "Entrypoint": ["python"], "Env": []},
+            "Mounts": mounts}]
+    elif command[1:3] == ["start", "--attach"]:
+        return subprocess.CompletedProcess(command, 1, json.dumps(observation),
+                                           "SYNTHETIC_STDERR_DO_NOT_RELEASE")
+    elif command[1] == "rm":
+        value = None
+    else:
+        raise AssertionError(command)
+    return subprocess.CompletedProcess(command, 0, json.dumps(value), "")
+sys.argv = ["custodian", *arguments]
+with patch("subprocess.run", process), patch("shutil.which", return_value="synthetic-docker"), patch.object(sys, "platform", "linux"):
+    runpy.run_module("backend.scripts.authorized_custodian_execution", run_name="__main__")
+"""
+    result = subprocess.run([sys.executable, "-B", "-c", launcher, json.dumps(observation),
+        "project-authorized", "--package", str(packet[0]), "--authorization", str(packet[1]),
+        "--authorization-sha256", pin], cwd=ROOT, capture_output=True, text=True, timeout=30, check=False)
+    return result, Path(packet[3]["output_root"]) / packet[3]["output"]
+
+
+def test_projection_rejection_preserves_only_fixed_worker_diagnostics(tmp_path):
+    result, bundle = projection_failure_cli(tmp_path, {
+        "failure_codes": ["source_shape_mismatch"], "failure_phase": MARKER,
+        "path": "C:/SYNTHETIC_PRIVATE_PATH", "payload": MARKER, "exception": MARKER,
+        "artifacts": {"exclusions.json": MARKER}})
+    assert result.returncode == 1
+    report = json.loads(result.stdout)
+    assert report["failure_codes"] == ["restricted_projection_failed"]
+    assert report["failure_phase"] == "restricted_projection"
+    assert report["worker_failure_code"] == "source_shape_mismatch"
+    assert report["qualification_gate_enabled"] is False
+    assert report["draft_quality_gate_enabled"] is False
+    assert not bundle.exists()
+    assert all(value not in result.stdout + result.stderr for value in (
+        MARKER, "SYNTHETIC_PRIVATE_PATH", "SYNTHETIC_STDERR_DO_NOT_RELEASE", "Traceback"))
+
+
+@pytest.mark.parametrize("codes", [None, [], MARKER, [MARKER], [{"payload": MARKER}],
+    ["source_shape_mismatch", MARKER]])
+def test_projection_rejection_redacts_unrecognized_or_ambiguous_worker_codes(tmp_path, codes):
+    result, bundle = projection_failure_cli(tmp_path, {
+        "failure_codes": codes, "failure_phase": MARKER, "source_read_state": MARKER,
+        "exception": MARKER, "stdout": MARKER, "stderr": MARKER})
+    assert result.returncode == 1
+    report = json.loads(result.stdout)
+    assert report["failure_codes"] == ["restricted_projection_failed"]
+    assert report["failure_phase"] == "restricted_projection"
+    assert report["worker_failure_code"] == "unavailable_or_unrecognized"
+    assert "source_read_state" not in report
+    assert set(report) == {"status", "failure_codes", "failure_phase", "worker_failure_code",
+        "custodian_identity_authenticated", "completeness_established", "unseen_supersession_detected",
+        "real_source_execution_authorized", "exporter_runtime_isolation_proven",
+        "qualification_gate_enabled", "draft_quality_gate_enabled"}
+    assert not bundle.exists()
+    assert MARKER not in result.stdout + result.stderr
+    assert "SYNTHETIC_STDERR_DO_NOT_RELEASE" not in result.stdout + result.stderr
+
+
+def test_projection_source_hash_mismatch_keeps_its_fixed_public_rejection(tmp_path):
+    result, bundle = projection_failure_cli(tmp_path, {"failure_codes": ["source_hash_mismatch"], "payload": MARKER})
+    assert result.returncode == 1
+    report = json.loads(result.stdout)
+    assert report["failure_codes"] == ["source_hash_mismatch"]
+    assert not bundle.exists()
+    assert MARKER not in result.stdout + result.stderr
+
+
 def test_proof_without_linux_runtime_is_not_a_successful_skip(tmp_path):
     report = tmp_path / "proof.json"
     run = run_cli("prove-fixture", "--output", report, env={**os.environ, "PATH": ""})

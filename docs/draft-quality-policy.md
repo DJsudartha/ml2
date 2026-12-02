@@ -94,6 +94,157 @@ CLI success cannot authenticate an expert, establish honest access history, prov
 unrecorded access absent, verify eligibility/disables, or satisfy issue #79's real
 benchmark and policy-approval acceptance criteria.
 
+### Professional-prefix provenance metadata
+
+The existing `--preflight` command also accepts a scenario artifact of kind
+`professional_draft_prefix_scenario_set`, schema version 1. This is a separate,
+metadata-only form for contexts derived from professional league draft prefixes;
+it does not relabel a machine-prepared context as expert-authored. The original
+`authored_draft_scenario_set` contract remains unchanged.
+
+The set has exactly `schema_version`, `kind`, `version`, `scenario_type`,
+`charter_sha256`, `synthetic`, and `scenarios`. Its `scenario_type` is
+`professional_draft_prefix`; its boolean `synthetic` must match the manifest.
+Public tests fabricate all identities and review records. They provide no actual
+professional contexts or judgments.
+
+Each scenario retains the original `scenario_id`, `author_id`, `base_family_id`,
+`split`, and `judgment_author_id` fields, with exactly these additional fields:
+
+| Field | Metadata contract |
+| --- | --- |
+| `context_preparation` | `machine_prepared` or `human_prepared`; the preparer's identity remains in `author_id` |
+| `context_review` | Exactly `status` and `record`; status is `unrecorded`, `reviewed_as_presented`, `accepted`, or `rejected` |
+| `source` | Exactly `namespace`, `canonical_match_id`, `canonical_game_id`, `record_id`, `sha256`, and `aliases` |
+
+An unrecorded context review has a null record. Other statuses require a declared
+`judgment_author_id` and a record containing exactly a nonblank `record_id` and a
+SHA-256. These are declarations of review provenance, not verified acceptance or
+option judgments. Naming a future judgment owner does not itself declare a review.
+The preparer may also be the reviewer; the existing dependence counts disclose this.
+Review as presented is distinct from acceptance. No option judgments, draft payload,
+recommendations, review text, or inferred timestamps are accepted in this form.
+
+Source namespace and canonical match/game IDs must be nonblank, explicit,
+unambiguous identifiers supplied by the source contract. `record_id` and `sha256`
+bind the declared source record. `aliases` is an explicit list, possibly empty;
+each entry has exactly `namespace`, `match_id`, `game_id`, `record_id`, and
+`sha256`. Alias evidence references are retained without opening them. No alias is
+invented from names, normalized strings, game numbers, or similar-looking IDs.
+Duplicate aliases, conflicting game mappings, and alias match mappings to different
+canonical matches are rejected. These consistency checks cannot prove that a
+supplied mapping is true or complete.
+
+Every base family must refer to one canonical source game and stay in one split.
+All contexts from the same canonical source match, including different games and
+different base families, must also stay in one split. Identities are qualified by
+namespace. This command is not a candidate selector or exclusion-authority checker:
+valid current identity-only exclusion authority, clearance and a frozen selection
+must be established before opening actual professional source payloads.
+
+A professional prefix can be proposed under the accepted declared nonhistorical
+benchmark charter. This changes context provenance, not the judgment basis or
+acceptance of unseen contexts. Reports identify that basis as
+`declared_nonhistorical_charter`; other charter references report
+`charter_reference_only`. Neither establishes the source match's historical patch,
+eligibility or disables. Unsupported heroes, rules or prefixes must remain
+unscoreable; they must not be rewritten to fit the charter. Historical evaluation
+still requires its separate verified evidence and the historical replay contract.
+
+Reports add aggregate source match/game counts, declared alias occurrences, preparation
+counts and review-status counts. No source, author, reviewer, alias or scenario IDs
+are emitted. `professional_source_verified`, `source_identity_authority_verified`,
+`source_historical_patch_verified`, `payload_legality_checked`,
+`expert_review_authenticated`, and `context_judgments_evaluated` are explicitly false.
+Source, alias and review references are never opened. Every report keeps evaluation
+unperformed and the release gate disabled, including a declared accepted review.
+`professional_source_evidence_unverified` remains an explicit blocker. No numerical
+policy, sample floor, statistical unit or uncertainty method is approved by preflight.
+
+### Replaying reviewed professional-derived cases
+
+Preflight alone cannot evaluate a benchmark. The normal replay command additionally
+accepts `professional_prefix_quality_manifest`, schema version 1, for expert-reviewed
+professional-derived contexts under a declared nonhistorical charter. It does not
+retype these contexts as historical cases or expert-authored originals.
+
+The manifest has exactly the header fields, `synthetic`, `selection`, `freeze`, and
+`artifacts`. Each identity-only selection entry has exactly `case_id`,
+`source_namespace`, `source_match_id`, and `source_game_id`. Artifacts include
+`scenario_manifest`, `policy`, and `benchmark`; `approval` and `replay` are optional
+only so their absence can produce an explicitly disabled report. All references use
+the same confined relative path and exact-byte SHA-256 contract.
+`scenario_manifest` references the professional-prefix preflight manifest described
+above. Its charter must be the structurally signed declared nonhistorical form.
+Scenario IDs must equal the selected case IDs, and source identities must match
+exactly before benchmark bytes are opened. Every evaluated context must be in
+`locked_evaluation`; a development context cannot qualify as independent evidence.
+
+The policy retains kind `recommendation_quality_policy` and all explicit numerical
+fields in the table below. This mode requires these additional exact definitions:
+
+| Field | Explicit supported software option |
+| --- | --- |
+| `metric_version` | `source_match_certified_option_precision_v1` |
+| `pair_scoring` | `unordered_exact_option_v1` |
+| `statistical_unit` | `source_match` |
+| `uncertainty_method` | `paired_source_match_cluster_percentile_bootstrap_v1` |
+
+There are no defaults. Missing or null required policy fields disable replay before
+benchmark or candidate/result bytes are opened. Unsupported methods are rejected.
+Implementing this method does not select or approve it for a real benchmark.
+`min_matches` and `min_matches_per_stratum` count distinct canonical source matches
+in this mode, including all selected derivatives within each source-match cluster.
+Metrics report `source_match_count` and `paired_source_match_difference` explicitly.
+The supported method weights source-match certified rates equally and resamples whole
+source matches, preserving candidate/incumbent pairing. Source grouping does not
+prove independence, remove author/reviewer effects, establish representativeness or
+rule out unseen rare failures. Those remain policy/evidence decisions before results.
+The only patch-evidence stratum for this basis is `declared_nonhistorical`; it must
+not be called verified historical patch evidence.
+
+The benchmark kind is `expert_reviewed_professional_prefix_benchmark`, schema version
+1, with exactly the header fields, `synthetic`, `scenario_manifest_sha256`,
+`charter_sha256`, `judgment_basis: declared_nonhistorical_charter`, and `cases`.
+Both hashes must match checked inputs. Every case has exactly:
+
+| Fields | Required meaning |
+| --- | --- |
+| `case_id`, `stage`, `side`, `coverage` | Selected identity, canonical batch/side and explicit context coverage |
+| `unavailable_heroes` | Accepted pre-batch exclusions; unknown/out-of-charter names reject the context without substitution |
+| `context_acceptance_record_sha256` | Exact match to that scenario's declared accepted-context review record |
+| `accepted_assumptions` | Unique nonblank propositions explicitly accepted for this context; omit unknown or unestablished assumptions |
+| `review_record_sha256`, `reviewed_on` | Private option-judgment evidence reference and actually supplied review day |
+| `candidate_result_exposure` | `none`, `disclosed`, or `unknown` |
+| `judgment_assistance` | `none`, `candidate_outputs`, or `unknown`; machine context preparation is a separate field in metadata |
+| `options` | Exact reviewed unordered options; each has `heroes`, `judgment`, `composition`, and `required_assumptions` |
+
+Option judgment and composition retain the existing three-state definitions.
+`required_assumptions` is a unique list of nonblank propositions. If any required
+assumption is absent from the accepted list, both judgment and composition remain
+unjudged for scoring. They receive neither certified-success credit nor an automatic
+negative label. Absent options also remain unjudged. Separate hero rankings cannot
+manufacture approved pairs. Eligibility comes only from the bound declared universe
+minus its benchmark exclusions; it is not inferred historical eligibility.
+
+Review as presented does not satisfy accepted-context status. Missing acceptance,
+review evidence/date, policy approval, locked evaluation membership, or an honest
+candidate-unexposed judgment disables the run before result bytes are opened.
+The existing exact policy/benchmark approval binding is required even for synthetic
+metric execution. The freeze record additionally requires `contexts_before_results`,
+alongside `policy_before_results`, `judgments_before_results`,
+`benchmark_before_results`, `excluded_from_development`, and
+`earlier_result_exposure: none`. Actual approval/review days cannot follow first
+result exposure; same-day ordering relies on the explicit freeze attestations.
+
+Successful replay reports quality, coverage, legality/composition and all required
+strata separately. It scores supplied judgments; it does not create judgments or
+authenticate experts, source truth or identity authority. Those evidence references
+remain externally verified declarations. A synthetic replay can pass all metric
+mechanics and still has a disabled release gate. This software supplies no actual
+professional benchmark, numerical policy approval, historical-patch certification,
+or permission to open protected payloads, train, select a policy or activate a model.
+
 ## Frozen artifacts and trust
 
 ### Declared nonhistorical charter form

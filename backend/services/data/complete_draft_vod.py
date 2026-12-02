@@ -206,7 +206,10 @@ def decoder_command(
     duration: float,
     *,
     one_frame: bool = False,
+    sample_interval_sec: float | None = None,
 ) -> list[str]:
+    if sample_interval_sec is not None and sample_interval_sec <= 0:
+        raise ValueError("Sample interval must be positive")
     command = [
         ffmpeg,
         "-nostdin",
@@ -226,7 +229,10 @@ def decoder_command(
         "-an",
         "-sn",
         "-vf",
-        "showinfo",
+        (
+            f"fps=1/{sample_interval_sec},showinfo"
+            if sample_interval_sec is not None else "showinfo"
+        ),
         "-fps_mode",
         "passthrough",
         "-f",

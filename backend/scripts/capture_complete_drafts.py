@@ -21,6 +21,12 @@ from backend.services.data.complete_draft_identity import (  # noqa: E402
     resolve_layout as _layout,
     sample_identity_frames as _sample_identity_frames,
 )
+from backend.services.data.complete_draft_preflight import (  # noqa: E402
+    PREFLIGHT_VERSION,
+    capture_stage_metrics,
+    capture_technical_signature,
+    profile_compatibility,
+)
 from backend.services.data.complete_draft_vod import (  # noqa: E402
     UnverifiedGameVodError,
     decoder_command as _decoder_command,
@@ -51,6 +57,7 @@ from backend.services.data.pick_order_review_artifacts import (  # noqa: E402
 )
 
 from backend.services.data.vod_pick_order_suggestions import (  # noqa: E402
+    EXTRACTOR_VERSION as SUGGESTION_EXTRACTOR_VERSION,
     HERO_REFERENCE_GALLERY_DIR,
     suggest_pick_order_from_game_evidence,
 )
@@ -74,7 +81,7 @@ def input_identity(
 ):
     """Compatibility facade that injects this command's extractor version."""
     return _capture_input_identity(
-        entry,
+        {**entry, "capture_layout_preflight_version": PREFLIGHT_VERSION},
         profile,
         reference,
         start=start,
@@ -363,7 +370,13 @@ def main():
             "video_id": entry["video_id"],
             "job_identity": identity,
         }
+        metadata_status = "not_measured"
+        preflight = None
+        decode_attempts = 0
+        reconstruction_started = False
         try:
+            if parse_youtube_vod(entry.get("vod_url")) and args.probe_sec is None:
+                metadata_status = "failed"
             info = video_info(entry["vod_url"])
             if info.get("channel_id") != approved.get(entry["source_id"]):
                 raise ValueError("Unexpected video uploader")
@@ -375,6 +388,8 @@ def main():
                 or _verify_game_video(info, raw_game, entry, sources)
                 if is_youtube and args.probe_sec is None else None
             )
+            if is_youtube and args.probe_sec is None:
+                metadata_status = "passed" if metadata_match is not None else "failed"
             command = _decoder_command(
                 ffmpeg,
                 info["url"],
@@ -406,8 +421,46 @@ def main():
                 if baseline is None:
                     raise ValueError("Unreadable placeholder reference")
                 layout = _layout(profile)
+                row["technical_signature"] = capture_technical_signature(
+                    profile, layout_id=entry.get("layout_id"), layout=layout,
+                    gallery_release_id=gallery_release["release_id"] if gallery_release else None,
+                    capture_extractor_version=EXTRACTOR_VERSION,
+                    suggestion_extractor_version=SUGGESTION_EXTRACTOR_VERSION,
+                )
+                preflight_tracker = _tracker(layout, baseline, reference, info["fps"])
+                preflight_command = _decoder_command(
+                    ffmpeg, info["url"], start, args.duration_sec,
+                    sample_interval_sec=min(15.0, args.duration_sec / 3),
+                )
+                with closing(
+                    decoded_frames(
+                        preflight_command,
+                        fps=1 / min(15.0, args.duration_sec / 3),
+                        start_sec=start,
+                        use_timestamps=True,
+                    )
+                ) as frames:
+                    preflight = profile_compatibility(frames, preflight_tracker)
+                row["layout_preflight"] = {
+                    **preflight,
+                    "profile_version": profile.get("version"),
+                    "layout_id": entry.get("layout_id"),
+                }
+                if not preflight["compatible"]:
+                    row.update(_incomplete_suggestion(entry["game_id"], preflight["reason"]))
+                    row["pipeline_metrics"] = capture_stage_metrics(
+                        row, metadata_status=metadata_status, preflight=preflight,
+                        decode_attempts=decode_attempts,
+                        reconstruction_started=reconstruction_started,
+                    )
+                    rows.append(row)
+                    save_json(report_path, _report_payload(rows, len(entries)))
+                    print(f"{entry['video_id']}: needs_review; {preflight['reason']}", flush=True)
+                    continue
                 result = None
                 for attempt in range(3):
+                    decode_attempts += 1
+                    reconstruction_started = True
                     tracker = _tracker(layout, baseline, reference, info["fps"])
                     try:
                         with closing(
@@ -436,6 +489,8 @@ def main():
                                     (
                                         "slot_movement_after_lock"
                                         if tracker.swap_seen
+                                        else "layout_anchor_not_observed"
+                                        if not tracker.anchor_frames
                                         else "no_observed_complete_transition"
                                     ),
                                     tracker=tracker,
@@ -524,6 +579,7 @@ def main():
                 result["source_fps"] = info["fps"]
                 row.update(result)
         except UnverifiedGameVodError as exc:
+            metadata_status = "failed"
             row.update(_incomplete_suggestion(entry["game_id"], str(exc)))
         except Exception as exc:
             row.update(
@@ -531,6 +587,11 @@ def main():
                     game_id=entry["game_id"], reason=type(exc).__name__
                 )
             )
+        row["pipeline_metrics"] = capture_stage_metrics(
+            row, metadata_status=metadata_status, preflight=preflight,
+            decode_attempts=decode_attempts,
+            reconstruction_started=reconstruction_started,
+        )
         rows.append(row)
         save_json(report_path, _report_payload(rows, len(entries)))
         detail = (

@@ -50,6 +50,45 @@
 Review uses headless JSON and generated contact sheets. Browser review tooling is not part
 of the collection pipeline.
 
+## Capture profile compatibility
+
+Complete-draft capture first decodes an in-memory sample every 15 seconds over the
+configured window (three evenly spaced samples for shorter windows). Three samples
+must meet the existing profile's anchor threshold before full chronological capture
+starts. This check does not choose a new profile, lower its threshold, infer a draft
+order, or enable qualification. Short draft overlays or an incorrect scan window can
+still cause a conservative abstention; compatibility sampling is not an accuracy test.
+
+The result includes `layout_preflight` with the profile version, sample count, shape
+matches, accepted anchors, maximum anchor score and threshold. A sample window with
+no matching anchors reports `layout_anchor_not_observed`, distinct from
+`no_observed_complete_transition` after a compatible draft scan. Missing frames,
+wrong frame dimensions and too few matching anchors have separate failure reasons.
+An unknown theme/layout remains quarantined until it has its own calibrated profile
+and chronological evidence; its public tournament/patch name does not establish
+visual compatibility.
+
+Each processed capture row also reports `pipeline_metrics` for acquisition, VOD
+verification, draft-window detection, anchors, chronological reconstruction,
+accuracy, recovery and human intervention. Acquisition, independent accuracy and
+the actual draft-window boundaries remain `not_measured` when this command only
+receives a normalized input and configured scan window. A complete machine result
+is `proposed_complete` and still requires human review. Retry counts describe only
+full chronological decode attempts; the compatibility check does not retry a known
+profile mismatch or automatically accept an uncalibrated alternative.
+Source/VOD recovery is separately `not_attempted` by this command. An incomplete
+result leaves human intervention `not_established_until_recovery_checked` unless
+the profile explicitly declares that calibration is needed. This avoids turning a
+transient fetch failure or wrong window into an unsupported request for manual work.
+
+The diagnostic `technical_signature` binds the actual resolved layout hash,
+profile/capture/suggestion versions, recognition mode, available gallery release,
+implemented pick/ban constants and slot semantics. It does not rename an extractor
+version as a recognition, draft-format or commitment-rule version. Missing explicit
+bindings remain null and are listed in `unknown_bindings`; `qualification_compatible`
+stays false. A diagnostic layout match or machine proposal cannot supply the separate
+case-bound version evidence and independent qualification required by T2.
+
 ## Current consistency-gate state — 27 September 2026
 
 - The previous 60-game selection with ID

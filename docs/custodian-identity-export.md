@@ -153,7 +153,7 @@ process; it must never be supplied to ordinary agent metadata consumers or an LL
 
 | Registered kind, adapter version 1 | Producer shape and destination |
 | --- | --- |
-| `consistency_selection` | `version:1`, `games[]` containing `game_id`, `liquipedia_match_id`, matching `layout_id`; exclusion authority |
+| `consistency_selection` | `version:1`, `games[]` containing `game_id`, `liquipedia_match_id`, explicitly covered per-game `layout_id`; exclusion authority |
 | `experimental_holdout` | `schema_version:1`, `kind:prediction_free_holdout_cases`, `games[]` containing `game_id`, `match_id`, positive integer `game_no`; exclusion authority |
 | `experimental_candidates` | Same game identity fields, `kind:original_candidates_for_review`; candidate index |
 | `raw_tournament` | `series[].games[]` containing `liquipedia_match_id`, positive integer `game_no`; candidate index only |
@@ -166,6 +166,14 @@ The namespace/layout are custodian declarations, not claims of official identity
 or historical eligibility. Adapter version 1 names these structural assumptions;
 it does not invent a version field for raw tournament files. Experimental shapes
 come from inspected producer code and are not claims of upstream integration.
+
+Consistency selections may contain several per-game layouts, as their producer
+does. For that kind only, a source may replace its scalar `layout_id` with a
+nonempty, unique `layout_ids` list declaring every permitted layout. Each row keeps
+its own supplied layout; missing or undeclared layouts reject the entire export.
+Rows are never filtered to fit the declared list, and layouts are never inferred.
+The original scalar form remains supported. Other source kinds retain exactly one
+declared scalar layout. Neither declaration establishes authority or completeness.
 
 Assertions apply to every projected game in one mapped source. Reservation is
 `protected`, `reserved`, `unreserved` (candidate index only), or `unknown`.
@@ -215,3 +223,51 @@ Validate synthetic software behavior from the repository root:
 ```powershell
 python -B -m pytest -q tests/test_custodian_identity_exports.py
 ```
+
+## Synthetic execution-boundary proof
+
+The separate `exporter-isolation` Linux CI job runs:
+
+```bash
+docker pull python:3.12-slim
+python -m backend.scripts.prove_exporter_isolation prove --output /existing/output-directory/exporter-isolation.json
+```
+
+The output must be a new file. This command has no caller-supplied source directory
+or real-data mode. It stages only an explicit committed code allowlist and three
+wholly synthetic fixtures from the current Git revision. Fixture hashes bind the
+source map to its mixed producer source. The exporter container receives only that
+map/source pair and code, with read-only mounts. An actual attempted read of an
+unmapped synthetic canary must fail before the public export CLI runs successfully.
+An unsafe control adds exactly that one read-only canary mount; its bytes must be
+read and hash-matched, and the observer must stop before export.
+
+The launcher transfers only the three bounded released metadata files to a fresh
+validator input directory, checking their hashes and that the synthetic payload
+marker was not released. A separate container runs the public released-validator
+CLI with only those metadata files and code mounted. It must be unable to read the
+original mixed source. Its unsafe control mounts that synthetic source as the
+forbidden canary and must detect its actual bytes before validation. The mixed
+producer payload is never mounted into the restricted validator container.
+
+All four containers use the same resolved image ID: UID/GID 65534, no network or
+IPC, dropped capabilities, no-new-privileges, read-only root/code/inputs, bounded
+temporary output, 128 MiB memory, one CPU, 32 processes, bounded open files/file
+size and a 60-second execution timeout. The launcher inspects the actual mounts,
+entry point, command and restrictions before running. It mounts no checkout,
+private directory, credentials, host output directory or Docker socket.
+
+The JSON report binds the Git revision, staged code/input hashes, resolved image,
+Docker versions, exact CLI commands, inspected configurations, released-artifact
+hashes and restricted/unsafe observations. The proof returns nonzero with
+`NOT_PROVEN` when Linux/Docker/image support is absent, a restricted canary is
+readable, a CLI fails, projection bindings differ or an unsafe control is missed.
+Standalone `observe` supplies observations and never claims `PASS`.
+
+This proves only the recorded synthetic runtime boundary when the actual Linux
+job passes. It does not establish a real inventory, custodian identity, authority,
+completeness, historical independence, actual protected-source execution safety
+or admissibility. The proof report always retains real-source authorization,
+completeness and both real-data gates as false. Existing selector-only proof is
+separate and cannot substitute for this exporter/validator check. No private
+evidence is uploaded and no infrastructure, paid dependency or secret is added.

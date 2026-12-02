@@ -92,18 +92,36 @@ def setup_inputs(tmp_path):
     return private, exclusions, calibration, evaluation, manifests, requirements
 
 
-def run_cli(*args):
-    return subprocess.run([sys.executable, "-m", "backend.scripts.replay_order_qualification", *map(str, args)],
+def run_cli(*args, read_audit=None, watch_paths=()):
+    command = [sys.executable, "-m", "backend.scripts.replay_order_qualification", *map(str, args)]
+    if read_audit is not None:
+        launcher = """
+import json, os, runpy, sys
+audit = sys.argv[1]
+watched = {os.path.normcase(os.path.abspath(path)) for path in json.loads(sys.argv[2])}
+def record(event, args):
+    if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)):
+        if os.path.normcase(os.path.abspath(args[0])) in watched:
+            with open(audit, "a", encoding="utf-8") as handle:
+                handle.write("answer_read_attempted\\n")
+sys.argv = ["order-qualification", *sys.argv[3:]]
+sys.addaudithook(record)
+runpy.run_module("backend.scripts.replay_order_qualification", run_name="__main__")
+"""
+        command = [sys.executable, "-c", launcher, str(read_audit),
+                   json.dumps(list(map(str, watch_paths))), *map(str, args)]
+    return subprocess.run(command,
                           cwd=ROOT, capture_output=True, text=True, check=False)
 
 
-def calibrate_inputs(inputs):
+def calibrate_inputs(inputs, *, read_audit=None):
     private, exclusions, calibration, evaluation, manifests, requirements = inputs
     policy, report = private / "policy.json", private / "calibration-report.json"
     run = run_cli("calibrate", "--calibration-manifest", manifests[0], "--evaluation-manifest", manifests[1],
                   "--exclusion-registry", exclusions, "--calibration-results", calibration,
                   "--requirements", requirements, "--policy-output", policy,
-                  "--output", report, "--private-root", private)
+                  "--output", report, "--private-root", private,
+                  read_audit=read_audit, watch_paths=(calibration, evaluation))
     return run, (private, exclusions, calibration, evaluation, manifests, requirements, policy, report)
 
 
@@ -389,6 +407,85 @@ def test_correlated_or_development_matches_cannot_enter_independent_evaluation(t
     decision = json.loads(inputs[7].read_text(encoding="utf-8"))["verification"]
     assert decision["failure_codes"] == [code]
     assert not inputs[6].exists()
+
+
+@pytest.mark.parametrize("reason", [
+    "calibration", "development", "gallery_source", "smoke_test", "retired_holdout", "reserved_evaluation",
+])
+def test_excluded_match_cannot_reenter_evaluation_under_a_different_layout(tmp_path, reason):
+    inputs = setup_inputs(tmp_path)
+    exclusion = json.loads(inputs[1].read_text(encoding="utf-8"))
+    exclusion["entries"][0].update(liquipedia_match_id="e-match-1",
+                                   layout_id="another-synthetic-layout", reason=reason)
+    exclusion_hash = write_json(inputs[1], exclusion)
+    manifest = json.loads(inputs[4][1].read_text(encoding="utf-8"))
+    manifest["exclusion_registry_sha256"] = exclusion_hash
+    write_json(inputs[4][1], manifest)
+    # Identity checks must reject before any calibration answer is opened.
+    inputs[2].unlink()
+    inputs[3].unlink()
+    audit = tmp_path / "answer-access.log"
+
+    run, calibrated = calibrate_inputs(inputs, read_audit=audit)
+
+    assert run.returncode == 1
+    decision = json.loads(calibrated[7].read_text(encoding="utf-8"))["verification"]
+    assert decision["failure_codes"] == ["evaluation_contains_excluded_match"]
+    assert decision["qualification_gate_enabled"] is False
+    assert not calibrated[6].exists()
+    assert not audit.exists()
+
+
+@pytest.mark.parametrize("reason", ["reserved_evaluation", "retired_holdout"])
+@pytest.mark.parametrize("development_also_listed", [False, True])
+def test_protected_calibration_matches_are_rejected_before_any_answer_read(
+        tmp_path, reason, development_also_listed):
+    inputs = setup_inputs(tmp_path)
+    entries = [{"game_id": "synthetic-another-game", "liquipedia_match_id": "c-match-1",
+                "layout_id": "synthetic-another-layout", "reason": reason, "source": "synthetic"}]
+    if development_also_listed:
+        entries.insert(0, {"game_id": "c1", "liquipedia_match_id": "c-match-1",
+                           "layout_id": "synthetic-layout", "reason": "development", "source": "synthetic"})
+    exclusion_hash = write_json(inputs[1], {"version": 1, "entries": entries})
+    manifest = json.loads(inputs[4][1].read_text(encoding="utf-8"))
+    manifest["exclusion_registry_sha256"] = exclusion_hash
+    write_json(inputs[4][1], manifest)
+    inputs[2].unlink()
+    inputs[3].unlink()
+    audit = tmp_path / "answer-access.log"
+
+    run, calibrated = calibrate_inputs(inputs, read_audit=audit)
+
+    assert run.returncode == 1
+    decision = json.loads(calibrated[7].read_text(encoding="utf-8"))["verification"]
+    assert decision["failure_codes"] == ["calibration_contains_protected_match"]
+    assert decision["qualification_gate_enabled"] is False
+    assert decision["automatic_acceptance_performed"] is False
+    assert not calibrated[6].exists()
+    assert not audit.exists()
+
+
+@pytest.mark.parametrize("reason", ["calibration", "development", "gallery_source", "smoke_test"])
+def test_disclosed_development_reasons_remain_available_for_calibration(tmp_path, reason):
+    inputs = setup_inputs(tmp_path)
+    exclusion_hash = write_json(inputs[1], {"version": 1, "entries": [{
+        "game_id": "synthetic-other-game", "liquipedia_match_id": "c-match-1",
+        "layout_id": "synthetic-other-layout", "reason": reason, "source": "synthetic",
+    }]})
+    manifest = json.loads(inputs[4][1].read_text(encoding="utf-8"))
+    manifest["exclusion_registry_sha256"] = exclusion_hash
+    write_json(inputs[4][1], manifest)
+    audit = tmp_path / "answer-access.log"
+
+    run, calibrated = calibrate_inputs(inputs, read_audit=audit)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    decision = json.loads(calibrated[7].read_text(encoding="utf-8"))["verification"]
+    assert decision["status"] == "calibrated"
+    assert decision["failure_codes"] == []
+    assert decision["qualification_gate_enabled"] is False
+    assert calibrated[6].exists()
+    assert audit.exists()
 
 
 def test_recommendation_quality_policy_cannot_be_used_as_reconstruction_qualification(tmp_path):
@@ -862,6 +959,52 @@ def test_metadata_preflight_checks_declared_exclusions_at_match_level(tmp_path, 
     result = json.loads(output.read_text(encoding="utf-8"))["verification"]
     assert result["metadata_blockers"] == expected
     assert result["qualification_gate_enabled"] is False
+
+
+@pytest.mark.parametrize("reason,lineage", [
+    ("reserved_evaluation", "none"), ("retired_holdout", "none"), ("development", "retired"),
+])
+def test_metadata_preflight_cannot_clear_calibration_protection_with_development_declarations(
+        tmp_path, reason, lineage):
+    inputs = metadata_inputs(tmp_path)
+    row = inputs[3]["games"][0]
+    row.update(exclusion_status="excluded", historical_holdout_lineage=lineage)
+    entries = [{"game_id": "synthetic-protected-other-game", "liquipedia_match_id": row["match_id"],
+                "layout_id": "synthetic-other-layout", "reason": reason, "source": "synthetic"},
+               {"game_id": row["game_id"], "liquipedia_match_id": row["match_id"],
+                "layout_id": row["layout_id"], "reason": "development", "source": "synthetic"}]
+    inputs[3]["exclusion_registry_sha256"] = write_json(inputs[1], {"version": 1, "entries": entries})
+    write_json(inputs[2], inputs[3])
+
+    run, output = run_preflight(inputs, guard_payloads=True)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    decision = json.loads(output.read_text(encoding="utf-8"))["verification"]
+    assert decision["metadata_blockers"] == ["calibration_contains_protected_match"]
+    assert decision["metadata_requirements_satisfied"] is False
+    assert decision["referenced_payloads_opened"] is False
+    assert decision["qualification_gate_enabled"] is False
+
+
+@pytest.mark.parametrize("reason", ["calibration", "development", "gallery_source", "smoke_test"])
+def test_metadata_preflight_preserves_disclosed_development_calibration(tmp_path, reason):
+    inputs = metadata_inputs(tmp_path)
+    row = inputs[3]["games"][0]
+    row["exclusion_status"] = "excluded"
+    inputs[3]["exclusion_registry_sha256"] = write_json(inputs[1], {"version": 1, "entries": [{
+        "game_id": "synthetic-other-game", "liquipedia_match_id": row["match_id"],
+        "layout_id": "synthetic-other-layout", "reason": reason, "source": "synthetic",
+    }]})
+    write_json(inputs[2], inputs[3])
+
+    run, output = run_preflight(inputs, guard_payloads=True)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    decision = json.loads(output.read_text(encoding="utf-8"))["verification"]
+    assert decision["metadata_requirements_satisfied"] is True
+    assert decision["metadata_blockers"] == []
+    assert decision["referenced_payloads_opened"] is False
+    assert decision["qualification_gate_enabled"] is False
 
 
 @pytest.mark.parametrize("surface", ["registry", "entry"])

@@ -108,6 +108,24 @@ private run's `movement/` directory with hashes. No hero assignment, media URL o
 full frame is added to the event. Crop-retention failure is explicit and still
 leaves chronology rejected. Other slot-artwork changes also remain abstentions.
 
+### VOD metadata failure diagnostics
+
+The VOD verifier reports `video_metadata_unavailable` when no metadata was obtained,
+without claiming an uploader or video-ID mismatch. `metadata_failure` preserves an
+allowlisted source diagnosis such as `private_video`, `removed_video`, `dns_failure`,
+`metadata_timeout`, `rate_limited`, or `access_restricted`. Unknown failures remain
+`unknown_metadata_failure`; source error text, request headers, and signed URLs are
+not copied into these diagnostics. Available metadata still undergoes the existing
+uploader, video-ID, title, game-number, and date checks. Fixture verification remains
+ineligible as live evidence.
+
+Direct Liquipedia links retain their original manifest provenance and expected video ID.
+No alternate is automatically substituted after an availability failure. The current
+official-upload discovery path has no caller-level page budget and prioritizes the same
+direct URL, so automatic retry needs a bounded recovery contract, failure lineage, and
+full alternate verification first. An unavailable source stays unresolved until an
+accessible authorized source passes verification or a custodian supplies one.
+
 ## Current consistency-gate state — 27 September 2026
 
 - The previous 60-game selection with ID

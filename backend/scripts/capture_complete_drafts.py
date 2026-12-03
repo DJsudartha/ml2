@@ -380,6 +380,7 @@ def main():
             "job_identity": identity,
         }
         metadata_status = "not_measured"
+        metadata_stage_completed = False
         preflight = None
         decode_attempts = 0
         reconstruction_started = False
@@ -421,6 +422,7 @@ def main():
             )
             if is_youtube and args.probe_sec is None:
                 metadata_status = "passed" if metadata_match is not None else "failed"
+            metadata_stage_completed = True
             checkpoint("metadata_checked")
             command = _decoder_command(
                 ffmpeg,
@@ -642,6 +644,10 @@ def main():
                     game_id=entry["game_id"], reason=type(exc).__name__
                 )
             )
+        finally:
+            if not metadata_stage_completed:
+                metadata_status = "failed"
+                checkpoint("metadata_failed")
         row["pipeline_metrics"] = capture_stage_metrics(
             row, metadata_status=metadata_status, preflight=preflight,
             decode_attempts=decode_attempts,

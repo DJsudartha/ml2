@@ -176,6 +176,35 @@ def test_interrupt_during_preflight_keeps_metadata_and_technical_checkpoint(
     assert not (output / "report.json").exists()
 
 
+@pytest.mark.parametrize("failure", [
+    RuntimeError("Private video PRIVATE_METADATA_ERROR_SENTINEL"),
+    TimeoutError("https://example.invalid/?token=PRIVATE_METADATA_ERROR_SENTINEL"),
+])
+def test_metadata_failure_is_checkpointed_without_source_error_payload(
+    monkeypatch, tmp_path, failure,
+):
+    output, decoder_calls = synthetic_cli(monkeypatch, tmp_path, 1.0)
+
+    def failed_metadata(url):
+        raise failure
+
+    monkeypatch.setattr(command, "video_info", failed_metadata)
+
+    assert command.main() == 1
+
+    checkpoint_text = next((output / "checkpoints").glob("*.json")).read_text()
+    checkpoint = json.loads(checkpoint_text)
+    assert checkpoint["stage"] == "metadata_failed"
+    assert checkpoint["metadata_status"] == "failed"
+    assert checkpoint["technical_signature"]["profile_version"] == "synthetic-v1"
+    assert checkpoint["attempts"] == []
+    assert checkpoint["layout_preflight"] is None
+    assert checkpoint["accepted"] is False
+    assert "PRIVATE_METADATA_ERROR_SENTINEL" not in checkpoint_text
+    assert "https://" not in checkpoint_text
+    assert decoder_calls == []
+
+
 def test_interrupt_during_decode_keeps_attempt_counters(monkeypatch, tmp_path):
     output, _ = synthetic_cli(monkeypatch, tmp_path, 1.0)
     synthetic_frames = command.decoded_frames

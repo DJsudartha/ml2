@@ -53,6 +53,7 @@ from backend.services.data.pick_order_review_artifacts import (  # noqa: E402
     cached_evidence_exists as _cached_evidence_exists,
     capture_report_payload,
     persist_evidence as _persist_evidence,
+    persist_movement_crops as _persist_movement_crops,
     write_image as _write_image,
 )
 
@@ -108,6 +109,7 @@ def _incomplete_suggestion(game_id, reason, completion=None, tracker=None):
                 "anchor_frames": tracker.anchor_frames,
                 "maximum_filled": tracker.maximum_filled,
                 "swap_seen": tracker.swap_seen,
+                "first_movement_event": getattr(tracker, "first_movement_event", None),
             }
             if tracker is not None
             else None
@@ -526,7 +528,9 @@ def main():
                                 result = _incomplete_suggestion(
                                     entry["game_id"],
                                     (
-                                        "slot_movement_after_lock"
+                                        "reciprocal_slot_artwork_movement"
+                                        if getattr(tracker, "first_movement_event", None)
+                                        else "slot_artwork_change_observed"
                                         if tracker.swap_seen
                                         else "layout_anchor_not_observed"
                                         if not tracker.anchor_frames
@@ -632,6 +636,17 @@ def main():
                             maximum_filled=tracker.maximum_filled,
                             swap_seen=tracker.swap_seen,
                         )
+                        event = getattr(tracker, "first_movement_event", None)
+                        if event is not None:
+                            if args.evidence_mode == "crops":
+                                try:
+                                    event["crops"] = _persist_movement_crops(
+                                        event, tracker.first_movement_crops,
+                                        output_dir=args.output_dir, identity=identity,
+                                    )
+                                except (OSError, ValueError):
+                                    event["crop_retention_failed"] = True
+                            attempt_diagnostic["first_movement_event"] = event
                         checkpoint("chronological_attempt_finished")
                 result["source_fps"] = info["fps"]
                 row.update(result)

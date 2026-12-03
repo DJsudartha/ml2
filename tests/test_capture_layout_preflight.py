@@ -1,6 +1,7 @@
 """Capture CLI behavior for synthetic layout-compatibility observations."""
 
 import json
+import hashlib
 from pathlib import Path
 import sys
 
@@ -283,3 +284,74 @@ def test_interrupted_checkpoint_replace_preserves_previous_complete_json(
     assert json.loads(paths[0].read_text())["stage"] == "metadata_checked"
     assert not list((output / "checkpoints").glob("*.partial"))
     assert not (output / "report.json").exists()
+
+
+@pytest.mark.parametrize("evidence_mode", ["crops", "none", "crops_unwritable"])
+def test_reciprocal_movement_is_diagnostic_not_verified_lock(monkeypatch, tmp_path, evidence_mode):
+    output, _ = synthetic_cli(monkeypatch, tmp_path, 1.0)
+    mode = "none" if evidence_mode == "none" else "crops"
+    monkeypatch.setattr(sys, "argv", [mode if x == "none" else x for x in sys.argv])
+    baseline_path = tmp_path / "empty.jpg"
+    empty = np.full((100, 40, 3), 220, np.uint8)
+    empty[30:50, 10:30] = 0
+    baseline = np.concatenate([empty] * 10, axis=1)
+    assert cv2.imwrite(str(baseline_path), baseline)
+    if evidence_mode == "crops_unwritable":
+        write_image = cv2.imwrite
+        monkeypatch.setattr(cv2, "imwrite", lambda path, image: False
+                            if "movement" in Path(path).parts else write_image(path, image))
+    random = np.random.default_rng(77)
+    portraits = [random.integers(0, 180, (100, 40, 3), dtype=np.uint8) for _ in range(9)]
+    first = np.concatenate(portraits + [baseline[:, 360:400]], axis=1)
+    moved = np.concatenate([portraits[1], portraits[0]] + portraits[2:] + [baseline[:, 360:400]], axis=1)
+    monkeypatch.setattr(capture.CompletionTracker, "settled_card_geometry", lambda *_: (False, None))
+    preflight_frames = command.decoded_frames
+
+    def frames(decoder_command, **kwargs):
+        if "fps=" in decoder_command[decoder_command.index("-vf") + 1]:
+            yield from preflight_frames(decoder_command, **kwargs)
+        else:
+            yield first.copy(), 12.0
+            yield first.copy(), 12.2
+            yield moved.copy(), 12.4
+            raise AssertionError("Chronology must stop after movement rejection")
+
+    monkeypatch.setattr(command, "decoded_frames", frames)
+    monkeypatch.setattr(command, "video_info", lambda _: {
+        "channel_id": "UCMncR-XXNXhMyJELEgCrHlg", "fps": 60,
+        "url": "https://example.invalid/?token=PRIVATE_STREAM_SENTINEL",
+        "description": "PRIVATE_METADATA_SENTINEL",
+    })
+
+    assert command.main() == 1
+
+    row = json.loads((output / "report.json").read_text())["games"][0]
+    assert row["notes"] == "reciprocal_slot_artwork_movement"
+    assert row["order_complete"] is False
+    assert row["picks"] == [] and row["proposed_picks"] == []
+    event = row["detection_diagnostics"]["first_movement_event"]
+    assert event["source_time_sec"] == 12.4
+    assert event["observation_index"] == 3
+    assert event["slots"] == ["blue_pick1", "blue_pick2"]
+    assert event["source_frame_sha256"] == hashlib.sha256(moved.tobytes()).hexdigest()
+    assert event["lock_geometry_accepted"] is False
+    assert event["accepted_lock_proof"] is False
+    assert event["history"]["blue_pick1"]["source_time_sec"] == 12.2
+    assert event["scores"]["slot_to_other_history"] > .9
+    assert event["thresholds"]["cross_similarity_min_exclusive"] == .9
+    expected_crops = 2 if evidence_mode == "crops" else 0
+    assert len(event["crops"]) == expected_crops
+    if expected_crops:
+        assert {crop["slot"] for crop in event["crops"]} == {"blue_pick1", "blue_pick2"}
+    for crop in event["crops"]:
+        path = Path(crop["frame"])
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == crop["sha256"]
+        assert cv2.imread(str(path)).shape == (64, 40, 3)
+    assert len(list(output.rglob("*.jpg"))) == expected_crops
+    assert event.get("crop_retention_failed", False) is (evidence_mode == "crops_unwritable")
+    checkpoint = json.loads(next((output / "checkpoints").glob("*.json")).read_text())
+    assert checkpoint["attempts"][0]["first_movement_event"] == event
+    assert checkpoint["accepted"] is False
+    assert "PRIVATE_STREAM_SENTINEL" not in json.dumps(event)
+    assert "PRIVATE_METADATA_SENTINEL" not in json.dumps(event)
+    assert "hero" not in json.dumps(event)

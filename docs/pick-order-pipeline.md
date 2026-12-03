@@ -97,6 +97,17 @@ stage. These checkpoints contain no URLs, media, rosters or pick payloads and al
 declare `accepted: false`. They are diagnostics, not a resumable acceptance record,
 and leave the existing capture report schema unchanged.
 
+The first reciprocal artwork-movement rejection reports `first_movement_event` in
+the row diagnostics and attempt checkpoint: decoder source time, 1-based capture
+observation index, decoded-frame pixel hash, affected slots, their prior observation
+locations, actual correlation scores, unchanged thresholds and current lock geometry.
+`accepted_lock_proof` remains false; `reciprocal_slot_artwork_movement` describes the
+observed predicate without claiming verified movement after a committed pick.
+With crop evidence enabled, at most those two artwork crops are saved under the
+private run's `movement/` directory with hashes. No hero assignment, media URL or
+full frame is added to the event. Crop-retention failure is explicit and still
+leaves chronology rejected. Other slot-artwork changes also remain abstentions.
+
 ## Current consistency-gate state — 27 September 2026
 
 - The previous 60-game selection with ID

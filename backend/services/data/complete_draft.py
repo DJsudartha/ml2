@@ -13,6 +13,7 @@ import queue
 import re
 import subprocess
 import threading
+import time
 
 import cv2
 import numpy as np
@@ -713,10 +714,29 @@ def collect_last_stable_role_observations(
     return last_stable
 
 
-def find_complete_frame(frames, tracker):
+def find_complete_frame(frames, tracker, *, diagnostics=None, on_progress=None):
     """Return the first validated complete frame without writing it to disk."""
-    for frame, timestamp in frames:
+    iterator = iter(frames)
+    while True:
+        started = time.perf_counter()
+        try:
+            frame, timestamp = next(iterator)
+        except StopIteration:
+            break
+        finally:
+            if diagnostics is not None:
+                diagnostics["decoder_wait_wall_seconds"] += time.perf_counter() - started
+        if diagnostics is not None:
+            diagnostics["decoded_frames"] += 1
+            diagnostics["decoded_image_bytes"] += frame.nbytes
+            diagnostics.setdefault("first_source_time_sec", float(timestamp))
+            diagnostics["last_source_time_sec"] = float(timestamp)
+        started = time.perf_counter()
         result = tracker.observe(frame, timestamp)
+        if diagnostics is not None:
+            diagnostics["detector_wall_seconds"] += time.perf_counter() - started
+        if on_progress is not None and tracker.frames_examined % 300 == 0:
+            on_progress()
         if result is not None:
             return result
         if tracker.swap_seen:

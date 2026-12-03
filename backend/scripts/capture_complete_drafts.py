@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -388,6 +389,8 @@ def main():
         decode_attempts = 0
         reconstruction_started = False
         attempt_diagnostics = []
+        performance = {"metadata_wall_seconds": None, "preflight_wall_seconds": None, "attempts": []}
+        row["performance"] = performance
         metadata_signature = capture_technical_signature(
             profile, layout_id=entry.get("layout_id"), layout=None,
             gallery_release_id=gallery_release["release_id"] if gallery_release else None,
@@ -406,9 +409,11 @@ def main():
                 "technical_signature": row.get("technical_signature", metadata_signature),
                 "layout_preflight": preflight,
                 "attempts": attempt_diagnostics[-3:],
+                "performance": performance,
                 "accepted": False,
             })
 
+        metadata_started = time.perf_counter()
         try:
             if parse_youtube_vod(entry.get("vod_url")) and args.probe_sec is None:
                 metadata_status = "failed"
@@ -426,6 +431,7 @@ def main():
             if is_youtube and args.probe_sec is None:
                 metadata_status = "passed" if metadata_match is not None else "failed"
             metadata_stage_completed = True
+            performance["metadata_wall_seconds"] = time.perf_counter() - metadata_started
             checkpoint("metadata_checked")
             command = _decoder_command(
                 ffmpeg,
@@ -454,6 +460,7 @@ def main():
                     frame=str(destination.resolve()),
                 )
             else:
+                preflight_started = time.perf_counter()
                 baseline = cv2.imread(profile["placeholder_frame"])
                 if baseline is None:
                     raise ValueError("Unreadable placeholder reference")
@@ -478,6 +485,7 @@ def main():
                     )
                 ) as frames:
                     preflight = profile_compatibility(frames, preflight_tracker)
+                performance["preflight_wall_seconds"] = time.perf_counter() - preflight_started
                 row["layout_preflight"] = {
                     **preflight,
                     "profile_version": profile.get("version"),
@@ -502,6 +510,24 @@ def main():
                     tracker = _tracker(layout, baseline, reference, info["fps"])
                     attempt_diagnostics.append({"attempt": attempt + 1, "status": "in_progress"})
                     attempt_diagnostic = attempt_diagnostics[-1]
+                    attempt_started = time.perf_counter()
+                    attempt_performance = {
+                        "attempt": attempt + 1, "decoded_frames": 0, "decoded_image_bytes": 0,
+                        "decoder_wait_wall_seconds": 0.0, "detector_wall_seconds": 0.0,
+                        "identity_wall_seconds": None,
+                    }
+                    performance["attempts"].append(attempt_performance)
+
+                    def progress():
+                        attempt_performance["wall_seconds"] = time.perf_counter() - attempt_started
+                        attempt_diagnostic.update(
+                            frames_examined=tracker.frames_examined,
+                            anchor_frames=tracker.anchor_frames,
+                            maximum_filled=tracker.maximum_filled,
+                            swap_seen=tracker.swap_seen,
+                        )
+                        checkpoint("chronological_attempt_progress")
+
                     checkpoint("chronological_attempt_started")
                     try:
                         with closing(
@@ -512,7 +538,9 @@ def main():
                                 use_timestamps=True,
                             )
                         ) as frames:
-                            complete = find_complete_frame(frames, tracker)
+                            complete = find_complete_frame(
+                                frames, tracker, diagnostics=attempt_performance, on_progress=progress,
+                            )
                             if complete is None:
                                 if (
                                     attempt < 2
@@ -549,11 +577,13 @@ def main():
                                 crops for crops, _ in tracker.completion_observations
                             ]
                             first_crops = first_samples[0]
+                            identity_started = time.perf_counter()
                             observations, warnings = _identity_observations(
                                 profile, layout, raw_game, tracker, first_frame,
                                 completion, sampled_frames=sampled_frames,
                                 gallery_dir=args.gallery_dir,
                             )
+                            attempt_performance["identity_wall_seconds"] = time.perf_counter() - identity_started
                             warnings.extend(sampling_warnings)
                             provenance = {
                                 "liquipedia_match_id": raw_game.get("liquipedia_match_id"),
@@ -631,6 +661,7 @@ def main():
                         )
                         raise
                     finally:
+                        attempt_performance["wall_seconds"] = time.perf_counter() - attempt_started
                         attempt_diagnostic.update(
                             frames_examined=tracker.frames_examined,
                             anchor_frames=tracker.anchor_frames,
@@ -667,6 +698,7 @@ def main():
             )
         finally:
             if not metadata_stage_completed:
+                performance["metadata_wall_seconds"] = time.perf_counter() - metadata_started
                 metadata_status = "failed"
                 checkpoint("metadata_failed")
         row["pipeline_metrics"] = capture_stage_metrics(

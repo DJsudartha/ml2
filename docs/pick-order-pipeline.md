@@ -94,8 +94,24 @@ completed metadata/layout stage, its technical signature, and counters for at mo
 three chronological attempts. Attempt counters are flushed before retries and on
 handled timeout or interruption; abrupt process termination retains the last saved
 stage. These checkpoints contain no URLs, media, rosters or pick payloads and always
-declare `accepted: false`. They are diagnostics, not a resumable acceptance record,
-and leave the existing capture report schema unchanged.
+declare `accepted: false`. They are diagnostics, not a resumable acceptance record;
+the existing review fields retain their meaning.
+
+Native chronological capture also refreshes its atomic checkpoint every 300 observed
+frames. It records decoder-wait time, detector time, decoded frame count and total
+decoded-image bytes, without sampling or dropping frames. Decoder wait combines
+transport, demux/encoding, pipe transfer and local JPEG decoding; it does not identify
+which dependency consumed that time. The byte counter is the decoded image footprint,
+not network traffic. Metadata, profile preflight and identity/OCR matching have separate
+wall durations; unentered stages remain null. Checkpoint counts are partial observations
+of an in-progress attempt and never establish acceptance or accuracy.
+
+`needs_human_lock_confirmation` remains true for visual completion. A seen placeholder,
+stable artwork and persistence into the selected frame do not independently prove a UI
+confirmation event: a preview can also persist. The source needs an independently
+validated commitment cue (such as a bound turn/phase transition or explicit confirm
+indicator), with layout-specific semantics, before automatic confirmation is justified.
+Matching an exposed human-reviewed batch order does not supply that missing cue.
 
 The first reciprocal artwork-movement rejection reports `first_movement_event` in
 the row diagnostics and attempt checkpoint: decoder source time, 1-based capture
@@ -126,7 +142,7 @@ direct URL, so automatic retry needs a bounded recovery contract, failure lineag
 full alternate verification first. An unavailable source stays unresolved until an
 accessible authorized source passes verification or a custodian supplies one.
 
-## Current consistency-gate state — 27 September 2026
+## Current consistency-gate state â€” 27 September 2026
 
 - The previous 60-game selection with ID
   `cca1124bb1c797759b19db1b7267e34dba730fb89846a2fbff16e3e6fa6723f5`
@@ -150,7 +166,7 @@ enlarged-card geometry, hovers, swaps, unknown layouts, wrong uploaders, or weak
 matches produce incomplete review results. The evaluator rejects manual windows,
 same-game references, and legacy extractors.
 
-## Consistency correction — 23 September 2026
+## Consistency correction â€” 23 September 2026
 
 The capture output now reports identity and chronology as separate gates:
 `identity_complete`, `slot_order_validated`, and `order_complete`. Accepted complete
@@ -166,7 +182,7 @@ retrained models, or run the 60-game holdout. Weekly rollout remains disabled un
 30-game layout set has at least 18 complete suggestions and zero incorrect complete
 orders, with the private rights, gallery, VOD, and label-audit controls present.
 
-### Automatic smoke — 27 September 2026
+### Automatic smoke â€” 27 September 2026
 
 Four official per-game VODs were processed through the automatic-window, crop-only v15
 route, with at most two concurrent remote streams and the frozen private gallery. M7's
@@ -207,7 +223,7 @@ when it records the official `channel_id`, `video_id`, reviewer, and concrete ve
 evidence. These control files and the gallery archive are private runtime artifacts, not
 curated repository data.
 
-## Historical extraction — 13 September 2026
+## Historical extraction â€” 13 September 2026
 
 The complete-draft pilot used five official per-game M7 VODs and five official per-game
 MPL Indonesia Season 18 VODs. Each bounded stream produced the first stable frame with all
@@ -231,7 +247,7 @@ Manual review on 15 September found many wrong labels and orders, especially on
 red-side enlarged cards. The mechanical 10/10 final-set check did not measure
 chronological accuracy. Do not promote the `role_remap_v7` rows.
 
-## Corrective pilot — 15 September 2026
+## Corrective pilot â€” 15 September 2026
 
 The active capture command now waits for normal card separators before selecting
 the first complete pre-swap frame. It then recognizes MPL hero-name strips with
@@ -241,7 +257,7 @@ high-confidence team identities may infer the one remaining hero from the LP set
 Every inferred pick records `liquipedia_set_elimination` as its identity source.
 
 - Official bounded per-game VODs processed: **10 / 10**, across **2 tournaments**.
-- Complete review suggestions: **8 / 10** — MPL Season 18 **5 / 5**, M7 **3 / 5**.
+- Complete review suggestions: **8 / 10** â€” MPL Season 18 **5 / 5**, M7 **3 / 5**.
 - Unresolved M7 suggestions: **2 / 5** with partial per-slot evidence, not guessed orders.
 - Crop evidence retained: **100** small portraits; full frames and VODs retained: **0**.
 - Human-confirmed new orders and annotation promotions: **0**.
@@ -254,7 +270,7 @@ from slots the reviewer explicitly marked correct; no unreviewed label was added
 The two M7 gaps are `-YSkw01WzNI` and `72gsCs5Toho`. This is still a
 reference-assisted pilot on known games, not an unseen-game accuracy benchmark.
 
-## Reviewer-labeled M7 rerun — 16 September 2026
+## Reviewer-labeled M7 rerun â€” 16 September 2026
 
 The reviewer identified all eight previously unresolved portraits in those two
 games. Only those confirmed crops were added with `add_hero_skin_reference.py`,

@@ -95,6 +95,36 @@ def test_unknown_profile_abstains_before_full_capture(monkeypatch, tmp_path):
     assert not list(output.rglob("*.jpg"))
 
 
+def test_native_progress_is_atomic_before_an_attempt_can_be_killed(monkeypatch, tmp_path):
+    output, _ = synthetic_cli(monkeypatch, tmp_path, 1.0)
+    initial = list(command.decoded_frames([], fps=60))
+    baseline = initial[0][0]
+
+    def interrupted(decoder_command, **kwargs):
+        if "fps=" in decoder_command[decoder_command.index("-vf") + 1]:
+            yield from initial
+            return
+        for index in range(301):
+            if index == 300:
+                progress = json.loads(next((output / "checkpoints").glob("*.json")).read_text())
+                assert progress["stage"] == "chronological_attempt_progress"
+                assert progress["attempts"][0]["frames_examined"] == 300
+                assert progress["performance"]["attempts"][0]["decoded_frames"] == 300
+                assert progress["performance"]["attempts"][0]["decoded_image_bytes"] == 36_000_000
+                assert progress["accepted"] is False
+                raise KeyboardInterrupt
+            yield baseline.copy(), index / 60
+
+    monkeypatch.setattr(command, "decoded_frames", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        command.main()
+    progress = json.loads(next((output / "checkpoints").glob("*.json")).read_text())
+    assert progress["performance"]["metadata_wall_seconds"] >= 0
+    assert progress["performance"]["preflight_wall_seconds"] >= 0
+    assert progress["performance"]["attempts"][0]["identity_wall_seconds"] is None
+    assert not (output / "report.json").exists()
+
+
 def test_compatible_profile_still_requires_complete_draft(monkeypatch, tmp_path):
     output, decoder_calls = synthetic_cli(monkeypatch, tmp_path, 1.0)
 

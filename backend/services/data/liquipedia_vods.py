@@ -36,6 +36,14 @@ def verify_manifest_media(
             return entry
         try:
             video = metadata_reader(entry["vod_url"])
+            if not isinstance(video, dict) or not video:
+                entry.update(
+                    status="needs_review",
+                    availability="unavailable",
+                    reason="Video metadata is missing or invalid.",
+                    metadata_failure="missing_metadata",
+                )
+                return entry
             entry["channel_id"] = video.get("channel_id")
             entry["video_title"] = video.get("title")
             entry["video_duration_sec"] = video.get("duration")

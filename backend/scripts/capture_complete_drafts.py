@@ -160,6 +160,15 @@ def _report_payload(rows, requested_games):
     return capture_report_payload(rows, requested_games, EXTRACTOR_VERSION)
 
 
+def _save_checkpoint(path, payload):
+    temporary = path.with_suffix(".partial")
+    try:
+        save_json(temporary, payload)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _review_import(args):
     """Exercise the public review output with supplied non-media evidence."""
     payload = load_json(args.evidence_json)
@@ -374,6 +383,28 @@ def main():
         preflight = None
         decode_attempts = 0
         reconstruction_started = False
+        attempt_diagnostics = []
+        metadata_signature = capture_technical_signature(
+            profile, layout_id=entry.get("layout_id"), layout=None,
+            gallery_release_id=gallery_release["release_id"] if gallery_release else None,
+            capture_extractor_version=EXTRACTOR_VERSION,
+            suggestion_extractor_version=SUGGESTION_EXTRACTOR_VERSION,
+        )
+
+        def checkpoint(stage):
+            _save_checkpoint(args.output_dir / "checkpoints" / f"{identity}.json", {
+                "version": 1,
+                "kind": "capture_progress_checkpoint",
+                "entrypoint": "capture_complete_drafts",
+                "job_identity": identity,
+                "stage": stage,
+                "metadata_status": metadata_status,
+                "technical_signature": row.get("technical_signature", metadata_signature),
+                "layout_preflight": preflight,
+                "attempts": attempt_diagnostics[-3:],
+                "accepted": False,
+            })
+
         try:
             if parse_youtube_vod(entry.get("vod_url")) and args.probe_sec is None:
                 metadata_status = "failed"
@@ -390,6 +421,7 @@ def main():
             )
             if is_youtube and args.probe_sec is None:
                 metadata_status = "passed" if metadata_match is not None else "failed"
+            checkpoint("metadata_checked")
             command = _decoder_command(
                 ffmpeg,
                 info["url"],
@@ -446,6 +478,7 @@ def main():
                     "profile_version": profile.get("version"),
                     "layout_id": entry.get("layout_id"),
                 }
+                checkpoint("layout_preflight_completed")
                 if not preflight["compatible"]:
                     row.update(_incomplete_suggestion(entry["game_id"], preflight["reason"]))
                     row["pipeline_metrics"] = capture_stage_metrics(
@@ -462,6 +495,9 @@ def main():
                     decode_attempts += 1
                     reconstruction_started = True
                     tracker = _tracker(layout, baseline, reference, info["fps"])
+                    attempt_diagnostics.append({"attempt": attempt + 1, "status": "in_progress"})
+                    attempt_diagnostic = attempt_diagnostics[-1]
+                    checkpoint("chronological_attempt_started")
                     try:
                         with closing(
                             decoded_frames(
@@ -478,6 +514,7 @@ def main():
                                     and tracker.maximum_filled >= 8
                                     and not tracker.swap_seen
                                 ):
+                                    attempt_diagnostic["status"] = "abstained"
                                     print(
                                         f"{entry['video_id']}: retry {attempt + 1}/2 "
                                         "after incomplete transition",
@@ -495,6 +532,7 @@ def main():
                                     ),
                                     tracker=tracker,
                                 )
+                                attempt_diagnostic["status"] = "abstained"
                                 break
                             first_frame, completion = complete
                             sampled_frames, sampling_warnings = _sample_identity_frames(
@@ -571,11 +609,28 @@ def main():
                                 lock_event_crops=tracker.lock_event_crops,
                                 lock_events=tracker.lock_events,
                             )
+                        attempt_diagnostic["status"] = (
+                            "proposed_complete" if result.get("order_complete") else "abstained"
+                        )
                         break
-                    except (TimeoutError, RuntimeError):
+                    except (TimeoutError, RuntimeError) as exc:
+                        attempt_diagnostic.update(status="failed", failure_type=type(exc).__name__)
                         if attempt == 2:
                             raise
                         print(f"{entry['video_id']}: retry {attempt + 1}/2", flush=True)
+                    except BaseException as exc:
+                        attempt_diagnostic["status"] = (
+                            "failed" if isinstance(exc, Exception) else "interrupted"
+                        )
+                        raise
+                    finally:
+                        attempt_diagnostic.update(
+                            frames_examined=tracker.frames_examined,
+                            anchor_frames=tracker.anchor_frames,
+                            maximum_filled=tracker.maximum_filled,
+                            swap_seen=tracker.swap_seen,
+                        )
+                        checkpoint("chronological_attempt_finished")
                 result["source_fps"] = info["fps"]
                 row.update(result)
         except UnverifiedGameVodError as exc:

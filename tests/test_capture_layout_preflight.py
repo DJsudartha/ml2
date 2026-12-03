@@ -1,10 +1,12 @@
 """Capture CLI behavior for synthetic layout-compatibility observations."""
 
 import json
+from pathlib import Path
 import sys
 
 import cv2
 import numpy as np
+import pytest
 
 import backend.scripts.capture_complete_drafts as command
 import backend.services.data.complete_draft as capture
@@ -108,6 +110,10 @@ def test_compatible_profile_still_requires_complete_draft(monkeypatch, tmp_path)
     assert row["pipeline_metrics"]["chronological_reconstruction"]["status"] == "abstained"
     assert row["pipeline_metrics"]["draft_window_detection"]["status"] == "not_measured"
     assert row["pipeline_metrics"]["automatic_recovery"]["decode_retries"] == 0
+    checkpoint = json.loads(next((output / "checkpoints").glob("*.json")).read_text())
+    assert checkpoint["stage"] == "chronological_attempt_finished"
+    assert checkpoint["attempts"][0]["status"] == "abstained"
+    assert checkpoint["accepted"] is False
 
 
 def test_unavailable_frames_are_distinct_from_profile_mismatch(monkeypatch, tmp_path):
@@ -134,3 +140,117 @@ def test_wrong_frame_shape_never_claims_compatible_profile(monkeypatch, tmp_path
     assert row["layout_preflight"]["compatible"] is False
     assert row["pipeline_metrics"]["anchor_detection"]["status"] == "shape_mismatch"
     assert row["order_complete"] is False
+
+
+def test_interrupt_during_preflight_keeps_metadata_and_technical_checkpoint(
+    monkeypatch, tmp_path,
+):
+    output, _ = synthetic_cli(monkeypatch, tmp_path, 1.0)
+    monkeypatch.setattr(command, "video_info", lambda _: {
+        "channel_id": "UCMncR-XXNXhMyJELEgCrHlg", "fps": 60,
+        "url": "https://example.invalid/?token=PRIVATE_STREAM_SENTINEL",
+        "description": "PRIVATE_METADATA_SENTINEL",
+    })
+
+    def interrupted_frames(*args, **kwargs):
+        raise KeyboardInterrupt
+        yield
+
+    monkeypatch.setattr(command, "decoded_frames", interrupted_frames)
+
+    with pytest.raises(KeyboardInterrupt):
+        command.main()
+
+    paths = list((output / "checkpoints").glob("*.json"))
+    assert len(paths) == 1
+    checkpoint_text = paths[0].read_text(encoding="utf-8")
+    checkpoint = json.loads(checkpoint_text)
+    assert checkpoint["stage"] == "metadata_checked"
+    assert checkpoint["technical_signature"]["profile_version"] == "synthetic-v1"
+    assert checkpoint["attempts"] == []
+    assert checkpoint["accepted"] is False
+    assert checkpoint["metadata_status"] == "not_measured"
+    assert "PRIVATE_STREAM_SENTINEL" not in checkpoint_text
+    assert "PRIVATE_METADATA_SENTINEL" not in checkpoint_text
+    assert "picks" not in checkpoint
+    assert not (output / "report.json").exists()
+
+
+def test_interrupt_during_decode_keeps_attempt_counters(monkeypatch, tmp_path):
+    output, _ = synthetic_cli(monkeypatch, tmp_path, 1.0)
+    synthetic_frames = command.decoded_frames
+
+    def interrupted_frames(decoder_command, **kwargs):
+        yield from synthetic_frames(decoder_command, **kwargs)
+        if "fps=" not in decoder_command[decoder_command.index("-vf") + 1]:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(command, "decoded_frames", interrupted_frames)
+
+    with pytest.raises(KeyboardInterrupt):
+        command.main()
+
+    checkpoint = json.loads(next((output / "checkpoints").glob("*.json")).read_text())
+    assert checkpoint["stage"] == "chronological_attempt_finished"
+    assert checkpoint["layout_preflight"]["compatible"] is True
+    assert checkpoint["technical_signature"]["resolved_layout_sha256"] is not None
+    assert checkpoint["attempts"] == [{
+        "attempt": 1, "status": "interrupted", "frames_examined": 4,
+        "anchor_frames": 4, "maximum_filled": 0, "swap_seen": False,
+    }]
+    assert checkpoint["accepted"] is False
+    assert not (output / "report.json").exists()
+
+
+def test_decode_timeouts_checkpoint_at_most_three_attempts(monkeypatch, tmp_path):
+    output, _ = synthetic_cli(monkeypatch, tmp_path, 1.0)
+    synthetic_frames = command.decoded_frames
+
+    def timeout_frames(decoder_command, **kwargs):
+        yield from synthetic_frames(decoder_command, **kwargs)
+        if "fps=" not in decoder_command[decoder_command.index("-vf") + 1]:
+            raise TimeoutError("PRIVATE_SOURCE_ERROR_SENTINEL")
+
+    monkeypatch.setattr(command, "decoded_frames", timeout_frames)
+
+    assert command.main() == 1
+
+    checkpoint_text = next((output / "checkpoints").glob("*.json")).read_text()
+    checkpoint = json.loads(checkpoint_text)
+    assert checkpoint["stage"] == "chronological_attempt_finished"
+    assert checkpoint["accepted"] is False
+    assert checkpoint["attempts"] == [{
+        "attempt": number, "status": "failed", "failure_type": "TimeoutError",
+        "frames_examined": 4, "anchor_frames": 4, "maximum_filled": 0,
+        "swap_seen": False,
+    } for number in (1, 2, 3)]
+    assert "PRIVATE_SOURCE_ERROR_SENTINEL" not in checkpoint_text
+    row = json.loads((output / "report.json").read_text())["games"][0]
+    assert row["order_complete"] is False
+    assert row.get("picks", []) == []
+
+
+def test_interrupted_checkpoint_replace_preserves_previous_complete_json(
+    monkeypatch, tmp_path,
+):
+    output, _ = synthetic_cli(monkeypatch, tmp_path, 1.0)
+    replace = Path.replace
+    writes = []
+
+    def interrupted_replace(path, target):
+        if Path(target).parent == output / "checkpoints":
+            writes.append(target)
+            if len(writes) == 2:
+                raise KeyboardInterrupt
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", interrupted_replace)
+
+    with pytest.raises(KeyboardInterrupt):
+        command.main()
+
+    paths = list((output / "checkpoints").glob("*.json"))
+    assert len(paths) == 1
+    assert json.loads(paths[0].read_text())["stage"] == "metadata_checked"
+    assert not list((output / "checkpoints").glob("*.partial"))
+    assert not (output / "report.json").exists()

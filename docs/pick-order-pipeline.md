@@ -89,6 +89,14 @@ bindings remain null and are listed in `unknown_bindings`; `qualification_compat
 stays false. A diagnostic layout match or machine proposal cannot supply the separate
 case-bound version evidence and independent qualification required by T2.
 
+Private `checkpoints/<job_identity>.json` sidecars atomically record the last
+completed metadata/layout stage, its technical signature, and counters for at most
+three chronological attempts. Attempt counters are flushed before retries and on
+handled timeout or interruption; abrupt process termination retains the last saved
+stage. These checkpoints contain no URLs, media, rosters or pick payloads and always
+declare `accepted: false`. They are diagnostics, not a resumable acceptance record,
+and leave the existing capture report schema unchanged.
+
 ## Current consistency-gate state — 27 September 2026
 
 - The previous 60-game selection with ID

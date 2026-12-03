@@ -7,6 +7,136 @@ import sys
 import pytest
 
 from backend.scripts.verify_pick_order_holdout_vods import main
+from backend.services.data.complete_draft_vod import video_info
+
+
+def test_capture_metadata_timeout_has_a_safe_typed_failure(monkeypatch, capsys):
+    def timed_out(*args, **kwargs):
+        raise subprocess.TimeoutExpired(
+            ["synthetic", "https://example.invalid/?token=SECRET_SENTINEL"],
+            60, output=b"SECRET_SENTINEL", stderr=b"SECRET_SENTINEL",
+        )
+
+    monkeypatch.setattr(subprocess, "run", timed_out)
+
+    with pytest.raises(RuntimeError) as caught:
+        video_info("https://example.invalid/?token=SECRET_SENTINEL")
+
+    assert caught.value.failure_code == "metadata_timeout"
+    assert type(caught.value).__name__ == "VideoMetadataError"
+    assert str(caught.value) == "Video metadata failed (metadata_timeout)"
+    assert "SECRET_SENTINEL" not in str(caught.value) + repr(caught.value)
+    assert caught.value.__suppress_context__ is True
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(("diagnostic", "failure_code"), [
+    (b"ERROR: Private video. SECRET_SENTINEL", "private_video"),
+    ("ERROR: Video has been removed by the uploader SECRET_SENTINEL", "removed_video"),
+    ("ERROR: Video unavailable SECRET_SENTINEL", "unavailable_video"),
+    (b"ERROR: getaddrinfo failed SECRET_SENTINEL", "dns_failure"),
+    ("ERROR: Connection reset by peer SECRET_SENTINEL", "network_failure"),
+    ("ERROR: Read timed out SECRET_SENTINEL", "metadata_timeout"),
+    ("ERROR: HTTP Error 403: Forbidden SECRET_SENTINEL", "http_forbidden"),
+    ("ERROR: unexpected extractor response SECRET_SENTINEL", "unknown_metadata_failure"),
+])
+def test_capture_metadata_process_failure_preserves_only_a_safe_category(
+    monkeypatch, capsys, diagnostic, failure_code,
+):
+    def failed(*args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, ["synthetic", "https://example.invalid/?token=SECRET_SENTINEL"],
+            output=b"SECRET_SENTINEL", stderr=diagnostic,
+        )
+
+    monkeypatch.setattr(subprocess, "run", failed)
+
+    with pytest.raises(RuntimeError) as caught:
+        video_info("https://example.invalid/?token=SECRET_SENTINEL")
+
+    assert caught.value.failure_code == failure_code
+    assert str(caught.value) == f"Video metadata failed ({failure_code})"
+    assert "SECRET_SENTINEL" not in str(caught.value) + repr(caught.value)
+    assert caught.value.__suppress_context__ is True
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(("payload", "failure_code"), [
+    (b"SECRET_SENTINEL", "invalid_metadata_json"),
+    (b"\xffSECRET_SENTINEL", "invalid_metadata_response"),
+    (b"[]", "invalid_metadata_response"),
+    (b"null", "invalid_metadata_response"),
+    (b"{}", "invalid_metadata_response"),
+    (b'"SECRET_SENTINEL"', "invalid_metadata_response"),
+])
+def test_capture_metadata_rejects_invalid_response_without_payload_leakage(
+    monkeypatch, capsys, payload, failure_code,
+):
+    monkeypatch.setattr(
+        subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(
+            ["synthetic"], 0, stdout=payload, stderr=b"SECRET_SENTINEL",
+        ),
+    )
+
+    with pytest.raises(RuntimeError) as caught:
+        video_info("https://example.invalid/?token=SECRET_SENTINEL")
+
+    assert caught.value.failure_code == failure_code
+    assert "SECRET_SENTINEL" not in str(caught.value) + repr(caught.value)
+    assert capsys.readouterr() == ("", "")
+
+
+def test_capture_metadata_keeps_valid_response_available_to_callers(monkeypatch):
+    metadata = {"id": "abcdefghijk", "channel_id": "approved", "fps": 30}
+    monkeypatch.setattr(
+        subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(
+            ["synthetic"], 0, stdout=json.dumps(metadata).encode(),
+        ),
+    )
+
+    assert video_info("https://example.invalid/synthetic") == metadata
+
+
+def test_capture_cli_reports_metadata_category_without_source_text(
+    tmp_path, monkeypatch, capsys,
+):
+    import backend.scripts.capture_complete_drafts as capture
+
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"games": [{
+        "game_id": "synthetic", "status": "matched", "layout_id": "test",
+        "video_id": "abcdefghijk", "source_id": "mpl_indonesia",
+        "vod_url": "https://example.invalid/?token=SECRET_SENTINEL",
+        "blue_picks": ["A", "B", "C", "D", "E"],
+        "red_picks": ["F", "G", "H", "I", "J"],
+    }]}), encoding="utf-8")
+    profiles = tmp_path / "profiles.json"
+    profiles.write_text('{"test": {}}', encoding="utf-8")
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    output = tmp_path / "output"
+    monkeypatch.setattr(capture.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(sys, "argv", [
+        "capture", "--manifest", str(manifest), "--profiles", str(profiles),
+        "--raw-dir", str(raw), "--output-dir", str(output),
+        "--evidence-mode", "none",
+    ])
+
+    def failed_metadata(*args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, ["synthetic"], stderr="Private video SECRET_SENTINEL",
+        )
+
+    monkeypatch.setattr(subprocess, "run", failed_metadata)
+
+    assert capture.main() == 1
+
+    emitted = (output / "report.json").read_text(encoding="utf-8")
+    row = json.loads(emitted)["games"][0]
+    assert row["metadata_failure"] == "private_video"
+    assert row["order_complete"] is False
+    assert not row.get("picks")
+    assert "SECRET_SENTINEL" not in emitted + capsys.readouterr().out
 
 
 def _inputs(tmp_path, monkeypatch, metadata_fixture=None):

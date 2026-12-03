@@ -9,6 +9,7 @@ import subprocess
 import sys
 from typing import Any
 
+from backend.services.data.liquipedia_vods import metadata_failure_code
 from backend.services.data.vod_pick_order_suggestions import (
     HERO_REFERENCE_GALLERY_DIR,
     hero_reference_paths,
@@ -18,6 +19,14 @@ from backend.services.data.vod_sources import VideoRecord, score_video_for_game
 
 class UnverifiedGameVodError(ValueError):
     pass
+
+
+class VideoMetadataError(RuntimeError):
+    """Metadata failure with a bounded diagnosis and no downloader output."""
+
+    def __init__(self, failure_code: str):
+        self.failure_code = failure_code
+        super().__init__(f"Video metadata failed ({failure_code})")
 
 
 def video_info(url: str) -> dict[str, Any]:
@@ -44,9 +53,14 @@ def video_info(url: str) -> dict[str, Any]:
             timeout=60,
             check=True,
         )
-        return json.loads(result.stdout)
-    except (subprocess.SubprocessError, json.JSONDecodeError):
-        raise RuntimeError("Video metadata unavailable within timeout") from None
+        metadata = json.loads(result.stdout)
+    except (subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        raise VideoMetadataError(metadata_failure_code(exc)) from None
+    except UnicodeDecodeError:
+        raise VideoMetadataError("invalid_metadata_response") from None
+    if not isinstance(metadata, dict) or not metadata:
+        raise VideoMetadataError("invalid_metadata_response")
+    return metadata
 
 
 def verified_vod_records(

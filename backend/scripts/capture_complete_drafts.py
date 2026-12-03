@@ -29,6 +29,7 @@ from backend.services.data.complete_draft_preflight import (  # noqa: E402
 )
 from backend.services.data.complete_draft_vod import (  # noqa: E402
     UnverifiedGameVodError,
+    VideoMetadataError,
     decoder_command as _decoder_command,
     input_identity as _capture_input_identity,
     verified_vod_records as _verified_vod_records,
@@ -653,6 +654,11 @@ def main():
         except UnverifiedGameVodError as exc:
             metadata_status = "failed"
             row.update(_incomplete_suggestion(entry["game_id"], str(exc)))
+        except VideoMetadataError as exc:
+            row.update(failed_pick_order_result(
+                game_id=entry["game_id"], reason=exc.failure_code,
+            ))
+            row["metadata_failure"] = exc.failure_code
         except Exception as exc:
             row.update(
                 failed_pick_order_result(

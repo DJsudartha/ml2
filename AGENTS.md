@@ -80,6 +80,18 @@
 
 ## Agent skills
 
+### Issue-Driven Development Workflow
+
+After the project owner activates this workflow, apply it to newly assigned issues. Do not add its review gates retroactively to completed work or interrupt ongoing T2/T3 work.
+
+For each activated issue, read [docs/development-workflow.md](docs/development-workflow.md) and [docs/github-issue-management.md](docs/github-issue-management.md), retrieve the issue and comments, inspect dependencies and acceptance criteria, then load relevant context, architecture decisions, skills, and the existing Obsidian integration.
+
+Codex is the primary engineering agent. Use an isolated branch, keep implementation within approved scope, resolve blocked dependencies before coding, and raise missing or conflicting requirements for a human decision. Link the PR to its issue, run relevant checks, report actual evidence, and prepare independent review handoffs when required. Escalate unresolved findings through the shared workflow. Never fabricate a review or merge; the project owner approves merges. Preserve protected evaluation data and project-specific evaluation policies.
+
+### Obsidian Knowledge Updates
+
+After meaningful ML² work, a verified material blocker, or a user-confirmed decision, use the **$obsidian-project-memory** workflow. Follow the vault's AGENTS.md and AI Access Guide, preserve its initial baseline, append one evidence-based entry to the existing work log, and report access failures. Update the project overview only when verified status changes materially.
+
 ### Issue tracker
 
 Issues and specs live in GitHub Issues for DJsudartha/ml2. See `docs/agents/issue-tracker.md`.

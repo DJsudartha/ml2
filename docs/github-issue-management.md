@@ -77,6 +77,8 @@ Use the Markdown templates in .github/ISSUE_TEMPLATE/:
 - engineering_task.md for scoped implementation work.
 - epic.md for a parent objective organized through native GitHub sub-issues.
 
+The four type labels used as template defaults were absent in the metadata dry run; provision them before relying on automatic labels.
+
 The epic template intentionally has no special epic label. Existing YAML forms remain available for compatibility; their legacy labels should not be deleted or renamed as part of this documentation change.
 
 ## Existing Label Compatibility

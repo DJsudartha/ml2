@@ -21,3 +21,15 @@ PICK_SEQUENCE: tuple[PickTurn, ...] = (
     ("blue", 5, 19),
     ("red", 5, 20),
 )
+
+# The paired pick turns form unordered batches. Keep this explicit so capture
+# code never infers batch membership from physical screen-slot numbering.
+PICK_BATCHES: tuple[tuple[PickTurn, ...], ...] = (
+    (PICK_SEQUENCE[0],),
+    PICK_SEQUENCE[1:3],
+    PICK_SEQUENCE[3:5],
+    (PICK_SEQUENCE[5],),
+    (PICK_SEQUENCE[6],),
+    PICK_SEQUENCE[7:9],
+    (PICK_SEQUENCE[9],),
+)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ from backend.services.data.pick_order_results import (
     slot_reveal_pick_order_result,
 )
 from backend.services.data.vod_layouts import crop_slots
-from backend.services.modeling.pick_constants import PICK_SEQUENCE
+from backend.services.modeling.pick_constants import PICK_BATCHES, PICK_SEQUENCE
 
 HERO_ICON_DIR = Path("frontend/public/HeroIcon")
 HERO_REFERENCE_GALLERY_DIR = Path("backend/data/raw/hero_reference_gallery")
@@ -55,9 +56,30 @@ def suggest_pick_order_from_game_evidence(
             reasons.append(f"{team}_liquipedia_hero_set_invalid")
 
     events_by_slot: dict[str, dict[str, Any]] = {}
-    slot_order_validated = not require_lock_events
+    lock_event_timestamps: dict[str, float] = {}
+    ordered_lock_events: list[dict[str, Any]] = []
+    pre_swap_slot_order = bool(
+        provenance and provenance.get("slot_semantics") == "pre_swap_pick_order"
+    )
+    manual_layout_assistance = bool(
+        provenance and provenance.get("manual_layout_assistance")
+    )
+    layout_chronology_unverified = bool(
+        provenance and (
+            provenance.get("structural_validation_performed") is False
+            or provenance.get("chronology_usable") is False
+        )
+    )
+    chronology_validation_allowed = not (
+        manual_layout_assistance or layout_chronology_unverified
+    )
+    if manual_layout_assistance:
+        reasons.append("manual_layout_assistance_requires_chronology_review")
+    if layout_chronology_unverified:
+        reasons.append("chronology_unverified_by_layout_evidence")
+    slot_order_validated = not require_lock_events and chronology_validation_allowed
     if require_lock_events:
-        lock_events_valid = True
+        lock_events_valid = chronology_validation_allowed
         if not provenance or not provenance.get("video_match_verified"):
             reasons.append("unverified_game_vod")
             lock_events_valid = False
@@ -81,7 +103,10 @@ def suggest_pick_order_from_game_evidence(
                 reasons.append(f"{slot}_lock_timestamp_missing")
                 lock_events_valid = False
                 continue
-            if (not event.get("placeholder_observed") or
+            if math.isfinite(when):
+                lock_event_timestamps[slot] = when
+            if (not math.isfinite(when) or not math.isfinite(stable_through) or
+                not event.get("placeholder_observed") or
                 not event.get("final_slot_verified") or
                 not event.get("final_artwork_persisted") or
                 stable_through - when < 0.3 or
@@ -92,25 +117,50 @@ def suggest_pick_order_from_game_evidence(
         if len(events_by_slot) != 10:
             reasons.append("missing_lock_events")
             lock_events_valid = False
-        chronological = []
-        for team, order, _ in PICK_SEQUENCE:
-            event = events_by_slot.get(f"{team}_pick{order}")
-            if event and event.get("timestamp_sec") is not None:
-                chronological.append(float(event["timestamp_sec"]))
-        timestamp_order_conflict = len(chronological) == 10 and any(
-            current - previous < 0.15
-            for previous, current in zip(chronological, chronological[1:])
-        )
-        pre_swap_slot_order = bool(
-            provenance
-            and provenance.get("slot_semantics") == "pre_swap_pick_order"
-        )
-        if timestamp_order_conflict:
-            if pre_swap_slot_order:
+        if pre_swap_slot_order:
+            ordered_lock_events = [
+                events_by_slot.get(f"{team}_pick{order}", {})
+                for team, order, _ in PICK_SEQUENCE
+            ]
+            chronological = [
+                lock_event_timestamps[f"{team}_pick{order}"]
+                for team, order, _ in PICK_SEQUENCE
+                if f"{team}_pick{order}" in lock_event_timestamps
+            ]
+            if len(chronological) == 10 and any(
+                current - previous < 0.15
+                for previous, current in zip(chronological, chronological[1:])
+            ):
                 advisory_reasons.append(
                     "lock_timestamps_not_used_for_pre_swap_slot_order"
                 )
-            else:
+        else:
+            ordered_lock_events = sorted(
+                (events_by_slot[slot] for slot in lock_event_timestamps),
+                key=lambda event: (lock_event_timestamps[event["slot"]], str(event["slot"])),
+            )
+            expected_teams = [team for team, _, _ in PICK_SEQUENCE]
+            observed_teams = [str(event["slot"]).split("_", 1)[0]
+                              for event in ordered_lock_events]
+            if len(ordered_lock_events) == 10 and observed_teams != expected_teams:
+                reasons.append("lock_event_sequence_conflicts_with_canonical_batches")
+                lock_events_valid = False
+            batch_by_position = {
+                position: batch_index
+                for batch_index, batch in enumerate(PICK_BATCHES)
+                for position in range(
+                    sum(len(previous) for previous in PICK_BATCHES[:batch_index]),
+                    sum(len(previous) for previous in PICK_BATCHES[:batch_index + 1]),
+                )
+            }
+            if len(ordered_lock_events) == 10 and any(
+                lock_event_timestamps[current["slot"]]
+                - lock_event_timestamps[previous["slot"]] < 0.15
+                and batch_by_position[index - 1] != batch_by_position[index]
+                for index, (previous, current) in enumerate(
+                    zip(ordered_lock_events, ordered_lock_events[1:]), start=1
+                )
+            ):
                 reasons.append("tied_lock_events")
                 lock_events_valid = False
         slot_order_validated = bool(
@@ -129,12 +179,17 @@ def suggest_pick_order_from_game_evidence(
             by_slot[slot].append(observation)
     chosen = {}
     unresolved = {}
+    roster_elimination_candidates = {}
     identity_diagnostics: dict[str, dict[str, Any]] = {}
     for slot in sorted(expected_slots):
         team = slot.split("_")[0]
         diagnostic_candidates = [
             observation for observation in by_slot[slot]
-            if observation.get("top_candidates")
+            if (
+                observation.get("top_candidates")
+                or observation.get("reason")
+                or observation.get("excluded_observations")
+            )
         ]
         if diagnostic_candidates:
             diagnostic = max(
@@ -197,47 +252,49 @@ def suggest_pick_order_from_game_evidence(
             **identity_diagnostics.get(slot, {}),
         }
 
-    missing_game_slots = sorted(expected_slots - chosen.keys())
-    if complete_frame_verified and len(missing_game_slots) == 1:
-        slot = missing_game_slots[0]
-        team = slot.split("_", maxsplit=1)[0]
-        pool = pools[team]
-        known = [
-            chosen[f"{team}_pick{index}"]["hero"]
-            for index in range(1, 6)
-            if f"{team}_pick{index}" in chosen
-        ]
-        if (
-            len(pool) == 5 and len(set(pool)) == 5
-            and len(known) == 4 and len(set(known)) == 4
-            and unresolved.get(slot) == "unrecognized_hero"
-            and set(known) <= set(pool)
-            and (not require_lock_events or (
-                slot in events_by_slot
-                and events_by_slot[slot].get("final_slot_verified")
-                and events_by_slot[slot].get("final_artwork_persisted")
-            ))
-        ):
-            chosen[slot] = {
-                "hero": next(iter(set(pool) - set(known))),
-                "confidence": min(1.0, min_confidence + 0.02),
-                "sources": ["liquipedia_set_elimination"],
-                "evidence_frames": [],
-                "identity_observed_at_sec": None,
-            }
-            unresolved.pop(slot)
+    if complete_frame_verified and len(expected_slots - chosen.keys()) == 1:
+        for team, pool in pools.items():
+            missing = [f"{team}_pick{index}" for index in range(1, 6)
+                       if f"{team}_pick{index}" not in chosen]
+            known = [chosen[f"{team}_pick{index}"]["hero"]
+                     for index in range(1, 6)
+                     if f"{team}_pick{index}" in chosen]
+            if (
+                len(pool) == 5 and len(set(pool)) == 5
+                and len(missing) == 1 and len(known) == 4
+                and len(set(known)) == 4
+                and unresolved.get(missing[0]) == "unrecognized_hero"
+                and set(known) <= set(pool)
+                and (not require_lock_events or (
+                    missing[0] in events_by_slot and
+                    events_by_slot[missing[0]].get("final_slot_verified") and
+                    events_by_slot[missing[0]].get("final_artwork_persisted")
+                ))
+            ):
+                slot = missing[0]
+                roster_elimination_candidates[slot] = {
+                    "hero": next(iter(set(pool) - set(known))),
+                    "source": "liquipedia_set_elimination",
+                    "identity_confirmed": False,
+                    "commitment_confirmed": False,
+                }
+                unresolved[slot] = "roster_elimination_candidate_only"
 
     reasons.extend(f"{slot}_{reason}" for slot, reason in unresolved.items())
-    slot_suggestions = [
-        {"slot": slot, **chosen[slot]} if slot in chosen else
-        {
+    slot_suggestions = []
+    for slot in sorted(expected_slots):
+        if slot in chosen:
+            slot_suggestions.append({"slot": slot, **chosen[slot]})
+            continue
+        suggestion = {
             "slot": slot,
             "hero": None,
             "reason": unresolved[slot],
             **identity_diagnostics.get(slot, {}),
         }
-        for slot in sorted(expected_slots)
-    ]
+        if slot in roster_elimination_candidates:
+            suggestion["candidate"] = roster_elimination_candidates[slot]
+        slot_suggestions.append(suggestion)
 
     identity_sets_valid = True
     for team, pool in pools.items():
@@ -252,42 +309,94 @@ def suggest_pick_order_from_game_evidence(
         elif len(selected) != 5:
             identity_sets_valid = False
     identity_complete = len(chosen) == 10 and identity_sets_valid
+    proposed_batches = []
+    batch_event_order = ordered_lock_events if require_lock_events else []
+    if pre_swap_slot_order and not require_lock_events:
+        batch_event_order = [
+            {"slot": f"{team}_pick{order}"}
+            for team, order, _ in PICK_SEQUENCE
+        ]
+    if batch_event_order:
+        cursor = 0
+        for batch_index, batch in enumerate(PICK_BATCHES, start=1):
+            batch_events = batch_event_order[cursor:cursor + len(batch)]
+            cursor += len(batch)
+            labels = [f"{team[0].upper()}{order}" for team, order, _ in batch]
+            members = []
+            for event in batch_events:
+                screen_slot = str(event.get("slot", ""))
+                selected = chosen.get(screen_slot, {})
+                members.append({
+                    "team": screen_slot.split("_", 1)[0],
+                    "hero": selected.get("hero"),
+                    "screen_slot": screen_slot,
+                    "identity_confidence": selected.get("confidence"),
+                    "lock_timestamp_sec": event.get("timestamp_sec"),
+                })
+            proposed_batches.append({
+                "batch_index": batch_index,
+                "batch_label": "/".join(labels),
+                "candidate_pick_slots": [f"{team}_pick{order}" for team, order, _ in batch],
+                "within_batch_order": "unordered" if len(batch) > 1 else "single",
+                "members": members,
+            })
+    batch_order_complete = bool(
+        identity_complete
+        and slot_order_validated
+        and len(proposed_batches) == len(PICK_BATCHES)
+        and all(member.get("hero") for batch in proposed_batches for member in batch["members"])
+    )
+    exact_pick_order_validated = chronology_validation_allowed and (
+        pre_swap_slot_order or (
+            not require_lock_events
+            and (not provenance or provenance.get("slot_semantics") is None)
+        )
+    )
+    if batch_order_complete and not exact_pick_order_validated:
+        advisory_reasons.append("within_batch_order_unverified")
+    elif identity_complete and not exact_pick_order_validated:
+        advisory_reasons.append("chronological_pick_batches_unverified")
     order_complete = bool(
         not reasons
+        and chronology_validation_allowed
         and identity_complete
         and (slot_order_validated or not require_lock_events)
+        and exact_pick_order_validated
     )
     proposed_picks = []
-    for global_index, (team, team_pick_order, turn_index) in enumerate(
-        PICK_SEQUENCE, start=1
-    ):
-        slot = f"{team}_pick{team_pick_order}"
-        if slot not in chosen:
-            continue
-        evidence = chosen[slot]
-        proposed_picks.append({
-            "global_pick_index": global_index,
-            "team": team,
-            "team_pick_order": team_pick_order,
-            "turn_index": turn_index,
-            "slot": slot,
-            "hero": evidence["hero"],
-            "confidence": round(evidence["confidence"], 4),
-            "identity_sources": evidence["sources"],
-            "identity_observed_at_sec": evidence["identity_observed_at_sec"],
-            "lock_timestamp_sec": (
-                events_by_slot[slot].get("timestamp_sec")
-                if slot in events_by_slot else None
-            ),
-            "evidence_frame": None,
-            "evidence_frames": evidence["evidence_frames"],
-        })
+    if exact_pick_order_validated:
+        for global_index, (team, team_pick_order, turn_index) in enumerate(
+            PICK_SEQUENCE, start=1
+        ):
+            slot = f"{team}_pick{team_pick_order}"
+            if slot not in chosen:
+                continue
+            evidence = chosen[slot]
+            proposed_picks.append({
+                "global_pick_index": global_index,
+                "team": team,
+                "team_pick_order": team_pick_order,
+                "turn_index": turn_index,
+                "slot": slot,
+                "hero": evidence["hero"],
+                "confidence": round(evidence["confidence"], 4),
+                "identity_sources": evidence["sources"],
+                "identity_observed_at_sec": evidence["identity_observed_at_sec"],
+                "lock_timestamp_sec": (
+                    events_by_slot[slot].get("timestamp_sec")
+                    if slot in events_by_slot else None
+                ),
+                "evidence_frame": None,
+                "evidence_frames": evidence["evidence_frames"],
+            })
     picks = proposed_picks if order_complete else []
     all_reasons = sorted(set(reasons + advisory_reasons))
     return evidence_pick_order_result(
         game_id=raw_game["game_id"],
         identity_complete=identity_complete,
         slot_order_validated=slot_order_validated,
+        batch_order_complete=batch_order_complete,
+        proposed_batches=proposed_batches,
         order_complete=order_complete,
         confidence=round(
             float(np.mean([pick["confidence"] for pick in proposed_picks]))

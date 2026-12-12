@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+import re
 from typing import Any, Literal
 
 import numpy as np
+
+from backend.services.common.file_utils import save_json
+from backend.services.data.hero_portrait_matcher import preprocess_portrait
 
 
 EvidenceMode = Literal["none", "frame", "crops"]
@@ -16,7 +20,7 @@ def write_image(path: Path, image: np.ndarray) -> None:
     import cv2
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.stem + ".partial.jpg")
+    temporary = path.with_name(path.stem + ".partial" + path.suffix)
     try:
         if not cv2.imwrite(str(temporary), image):
             raise OSError(f"Unable to write evidence image {path}")
@@ -115,6 +119,9 @@ def persist_evidence(
     evidence_mode: EvidenceMode,
     lock_event_crops: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     lock_events: list[dict[str, Any]] | None = None,
+    identity_observation: dict[str, Any] | None = None,
+    identity_preprocessing: str = "baseline",
+    recognition_engine: Any = None,
 ) -> None:
     if evidence_mode == "none":
         suggestion["review_crops"] = []
@@ -130,6 +137,12 @@ def persist_evidence(
         return
 
     evidence_dir = output_dir / "evidence" / f"{video_id}_{identity}"
+    if identity_observation is not None and identity_preprocessing != "baseline":
+        suggestion["identity_crop_debug"] = persist_identity_debug_evidence(
+            identity_observation, evidence_dir / "identity",
+            preprocessing=identity_preprocessing,
+            recognition_engine=recognition_engine,
+        )
     records_by_slot = {}
     for field in ("slot_suggestions", "proposed_picks", "picks"):
         for record in suggestion.get(field, []):
@@ -170,15 +183,11 @@ def persist_evidence(
         ):
             path = evidence_dir / f"{slot}_{phase}.jpg"
             write_image(path, crop)
-            sequences.append(
-                {
-                    "slot": slot,
-                    "phase": phase,
-                    "timestamp_sec": timestamp,
-                    "frame": str(path.resolve()),
-                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                }
-            )
+            sequences.append({
+                "slot": slot, "phase": phase, "timestamp_sec": timestamp,
+                "frame": str(path.resolve()),
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            })
     suggestion["review_sequences"] = sequences
 
 
@@ -213,3 +222,38 @@ def capture_report_payload(
         "games": rows,
         "requested_games": requested_games,
     }
+
+
+def _safe_name(value):
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value)).strip("_")
+
+def persist_identity_debug_evidence(
+    observation, destination, *, preprocessing, recognition_engine=None
+):
+    """Retain local raw pixels, matcher preparation, and source geometry together."""
+    destination = Path(destination)
+    rows = []
+    for slot, raw in sorted(observation["crops"].items()):
+        raw_path = destination / f"{_safe_name(slot)}_source.png"
+        prepared_path = destination / f"{_safe_name(slot)}_{_safe_name(preprocessing)}.png"
+        write_image(raw_path, raw)
+        preview = getattr(recognition_engine, "preprocess_preview", None)
+        prepared = (
+            preview(raw) if preview is not None
+            else preprocess_portrait(raw, mode=preprocessing)
+        )
+        write_image(prepared_path, prepared)
+        rows.append({"slot": slot, "source_bounds": list(observation["source_bounds"][slot]),
+                     "raw_shape": list(raw.shape), "prepared_shape": list(prepared.shape),
+                     "raw_frame": str(raw_path.resolve()),
+                     "prepared_frame": str(prepared_path.resolve()),
+                     "raw_sha256": hashlib.sha256(raw_path.read_bytes()).hexdigest(),
+                     "prepared_sha256": hashlib.sha256(prepared_path.read_bytes()).hexdigest()})
+    result = {"timestamp_sec": observation["timestamp_sec"],
+              "source_shape": list(observation["source_shape"]),
+              "layout_state": observation.get("layout_state"),
+              "preprocessing": preprocessing,
+              "recognition_engine": getattr(recognition_engine, "engine_id", None),
+              "crops": rows}
+    save_json(destination / "identity_geometry.json", result)
+    return result

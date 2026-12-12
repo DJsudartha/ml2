@@ -485,7 +485,7 @@ def test_game_evidence_rejects_duplicate_or_unobserved_hero():
     assert result["status"] == "needs_review"
 
 
-def test_verified_complete_frame_can_infer_one_unread_name_from_team_set():
+def test_roster_elimination_remains_a_candidate_without_visual_identity():
     from backend.services.data.vod_pick_order_suggestions import (
         suggest_pick_order_from_game_evidence,
     )
@@ -504,14 +504,56 @@ def test_verified_complete_frame_can_infer_one_unread_name_from_team_set():
     ]
     unresolved = suggest_pick_order_from_game_evidence(game, observations)
     assert not unresolved["order_complete"]
-    inferred = suggest_pick_order_from_game_evidence(
+    candidate_only = suggest_pick_order_from_game_evidence(
         game, observations, complete_frame_verified=True
     )
-    assert inferred["order_complete"]
-    last_blue = next(pick for pick in inferred["picks"]
-                     if pick["slot"] == "blue_pick5")
-    assert last_blue["hero"] == "E"
-    assert last_blue["identity_sources"] == ["liquipedia_set_elimination"]
+    assert not candidate_only["order_complete"]
+    assert candidate_only["identity_complete"] is False
+    last_blue = next(item for item in candidate_only["slot_suggestions"]
+                     if item["slot"] == "blue_pick5")
+    assert last_blue["hero"] is None
+    assert last_blue["reason"] == "roster_elimination_candidate_only"
+    assert last_blue["candidate"] == {
+        "hero": "E",
+        "source": "liquipedia_set_elimination",
+        "identity_confirmed": False,
+        "commitment_confirmed": False,
+    }
+
+
+def test_no_usable_portrait_diagnostic_keeps_rejection_reason_without_candidate():
+    from backend.services.data.vod_pick_order_suggestions import (
+        suggest_pick_order_from_game_evidence,
+    )
+
+    game = {
+        "game_id": "all_ood",
+        "blue_picks": ["A", "B", "C", "D", "E"],
+        "red_picks": ["F", "G", "H", "I", "J"],
+    }
+    result = suggest_pick_order_from_game_evidence(
+        game,
+        [{
+            "slot": "blue_pick1",
+            "hero": None,
+            "best_candidate": None,
+            "top_candidates": [],
+            "confidence": 0.0,
+            "reason": "no_usable_portrait_samples",
+            "excluded_observations": [{
+                "reason": "hero_vision_empty_or_unknown_class",
+            }],
+        }],
+    )
+
+    unresolved = next(
+        item for item in result["slot_suggestions"]
+        if item["slot"] == "blue_pick1"
+    )
+    assert unresolved["hero"] is None
+    assert unresolved.get("best_candidate") is None
+    assert unresolved["top_candidates"] == []
+    assert unresolved["identity_reason"] == "no_usable_portrait_samples"
 
 
 def test_visual_identity_rejects_lower_scoring_duplicate_within_team(monkeypatch):
@@ -820,6 +862,7 @@ def test_capture_accepts_only_live_or_documented_manual_vod_verification():
         "game_id": "sample",
         "video_id": "abcdefghijk",
         "source_id": "mpl_indonesia",
+        "source_kind": "per_game",
     }
     channels = {"mpl_indonesia": "UC-official"}
     verification = {
@@ -897,6 +940,18 @@ def test_cache_identity_tracks_reference_bytes_and_scan_bounds(tmp_path):
     assert original != input_identity(*args, start=11, duration=60, probe=None)
     reference.write_bytes(b"second")
     assert original != input_identity(*args, start=10, duration=60, probe=None)
+
+
+def test_content_filtering_cannot_reuse_frozen_v11_capture_identity():
+    from backend.scripts.capture_complete_drafts import input_identity
+
+    # Recorded from complete_draft_v11 before content filtering changed.
+    frozen_v11_identity = "d35295ba03cdc344"
+    identity = input_identity(
+        {"game_id": "synthetic-version-regression", "video_id": "none"}, {}, None,
+        start=1, duration=60, probe=None,
+    )
+    assert identity != frozen_v11_identity
 
 
 def test_reference_uses_calibrated_bounds_not_shot_letterboxing(monkeypatch):
@@ -1208,3 +1263,57 @@ def test_capture_report_counts_review_artifacts():
         "evidence_crops": 10,
         "full_frames": 1,
     }
+
+
+def test_find_complete_frame_accumulates_layout_detection_time(monkeypatch):
+    import backend.services.data.complete_draft as complete_draft
+
+    timestamps = iter((2.0, 2.025))
+    monkeypatch.setattr(complete_draft.time, "perf_counter", lambda: next(timestamps))
+
+    class Tracker:
+        def observe(self, frame, timestamp):
+            assert frame == "frame"
+            assert timestamp == 9.0
+            return (frame, {"timestamp_sec": timestamp})
+
+    timings = {}
+    result = complete_draft.find_complete_frame(
+        [("frame", 9.0)], Tracker(), timings=timings
+    )
+
+    assert result[1]["timestamp_sec"] == 9.0
+    assert abs(timings["layout_detection_ms"] - 25.0) < 1e-9
+
+
+def test_capture_job_identity_changes_with_recognition_engine_and_gallery_release():
+    from types import SimpleNamespace
+    from backend.scripts.capture_complete_drafts import input_identity
+
+    args = ({"video_id": "synthetic"}, {}, None)
+    base = {"start": 10, "duration": 60, "probe": None}
+    engine = SimpleNamespace(
+        engine_id="hero_vision_expanded_v1",
+        model_revision="revision-a",
+        artifact_signature="signature-a",
+    )
+    identity = input_identity(
+        *args, **base, recognition_engine=engine,
+        gallery_release={"release_id": "gallery-a"},
+        identity_preprocessing="aspect-preserving",
+    )
+    assert identity != input_identity(
+        *args, **base, recognition_engine=engine,
+        gallery_release={"release_id": "gallery-b"},
+        identity_preprocessing="aspect-preserving",
+    )
+    assert identity != input_identity(
+        *args, **base,
+        recognition_engine=SimpleNamespace(
+            engine_id="hero_vision_expanded_v1",
+            model_revision="revision-b",
+            artifact_signature="signature-b",
+        ),
+        gallery_release={"release_id": "gallery-a"},
+        identity_preprocessing="aspect-preserving",
+    )

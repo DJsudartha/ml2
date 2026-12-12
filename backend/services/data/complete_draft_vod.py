@@ -70,17 +70,16 @@ def verified_vod_records(
     for entry in entries:
         row = by_id.get(entry["game_id"], {})
         mode = row.get("verification_mode")
-        manual_ok = (
-            mode == "manual"
-            and row.get("reviewer")
-            and row.get("verification_evidence")
-        )
+        source_kind = row.get("source_kind")
+        manual_ok = mode == "manual" and bool(
+            row.get("reviewer") and row.get("verification_evidence")
+        ) and source_kind in {"per_game", "timestamped_broadcast_segment"}
         if not (
             row.get("verified")
-            and (mode == "live" or manual_ok)
+            and ((mode == "live" and source_kind == "per_game") or manual_ok)
             and row.get("video_id") == entry.get("video_id")
             and row.get("channel_id") == channels.get(entry.get("source_id"))
-            and row.get("source_kind") == "per_game"
+            and source_kind == entry.get("source_kind")
             and not row.get("rejection_reasons")
         ):
             invalid.append(entry["game_id"])
@@ -149,17 +148,20 @@ def input_identity(
     profile: dict[str, Any],
     reference: dict[str, Any] | None,
     *,
+    extractor_version: str,
     start: float,
     duration: float,
     probe: float | None,
-    extractor_version: str,
     raw_game: dict[str, Any] | None = None,
     vod_verification: dict[str, Any] | None = None,
     evidence_mode: str = "frame",
     tail_sec: float = 20,
     gallery_dir: Path = HERO_REFERENCE_GALLERY_DIR,
+    recognition_engine: Any = None,
+    gallery_release: dict[str, Any] | None = None,
+    identity_preprocessing: str | None = None,
 ) -> str:
-    """Invalidate cached output when any meaningful capture input changes."""
+    """Invalidate results when media, calibration, data or scan bounds change."""
     files = {}
     for path in (
         profile.get("placeholder_frame"),
@@ -177,11 +179,16 @@ def input_identity(
             for hero in raw_game.get(f"{team}_picks", []):
                 references = (
                     hero_reference_paths(str(hero))
-                    if gallery_dir == HERO_REFERENCE_GALLERY_DIR
-                    else hero_reference_paths(str(hero), gallery_dir=gallery_dir)
+                    if gallery_dir == HERO_REFERENCE_GALLERY_DIR else
+                    hero_reference_paths(str(hero), gallery_dir=gallery_dir)
                 )
                 for path in references:
                     files[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+    source_provenance = Path(gallery_dir) / "source_provenance.json"
+    if source_provenance.is_file():
+        files[str(source_provenance)] = hashlib.sha256(
+            source_provenance.read_bytes()
+        ).hexdigest()
     payload = [
         entry,
         profile,
@@ -194,6 +201,14 @@ def input_identity(
         evidence_mode,
         tail_sec,
         vod_verification,
+        {
+            "engine_id": getattr(recognition_engine, "engine_id", None),
+            "model_revision": getattr(recognition_engine, "model_revision", None),
+            "model_signature": getattr(recognition_engine, "artifact_signature", None),
+            "preprocessing": identity_preprocessing,
+            "gallery_release_id": (gallery_release or {}).get("release_id"),
+            "gallery_source_release_id": (gallery_release or {}).get("source_release_id"),
+        },
         extractor_version,
     ]
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]

@@ -28,6 +28,9 @@ class PickOrderResult(TypedDict, total=False):
     status: PickOrderStatus
     identity_complete: bool
     slot_order_validated: bool
+    batch_order_validated: bool
+    batch_order_complete: bool
+    proposed_batches: list[dict[str, Any]]
     order_complete: bool
     confidence: float
     notes: str
@@ -66,6 +69,8 @@ def evidence_pick_order_result(
     game_id: str,
     identity_complete: bool,
     slot_order_validated: bool,
+    batch_order_complete: bool,
+    proposed_batches: list[dict[str, Any]],
     order_complete: bool,
     confidence: float,
     notes: str,
@@ -84,6 +89,9 @@ def evidence_pick_order_result(
         "status": "needs_review",
         "identity_complete": identity_complete,
         "slot_order_validated": slot_order_validated,
+        "batch_order_validated": slot_order_validated,
+        "batch_order_complete": batch_order_complete,
+        "proposed_batches": proposed_batches,
         "order_complete": order_complete,
         "confidence": confidence,
         "notes": notes,

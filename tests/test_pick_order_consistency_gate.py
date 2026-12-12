@@ -8,6 +8,7 @@ import sys
 
 from backend.services.data.pick_order_exclusions import validate_exclusion_registry
 from backend.services.modeling.pick_constants import PICK_SEQUENCE
+from backend.services.data.vod_pick_order_suggestions import suggest_pick_order_from_game_evidence
 
 
 def _run(script, *args):
@@ -150,6 +151,151 @@ def _picks():
     ]
 
 
+def test_physical_slot_numbers_reconstruct_seven_batches_without_flat_order():
+    raw_game = {
+        "game_id": "unordered-screen-slots",
+        "blue_picks": [f"B{i}" for i in range(1, 6)],
+        "red_picks": [f"R{i}" for i in range(1, 6)],
+    }
+    physical_slot_by_logical = {
+        (team, order): f"{team}_pick{6 - order}"
+        for team, order, _ in PICK_SEQUENCE
+    }
+    observations = []
+    events = []
+    for index, (team, order, _) in enumerate(PICK_SEQUENCE):
+        physical_slot = physical_slot_by_logical[(team, order)]
+        hero = f"{'B' if team == 'blue' else 'R'}{order}"
+        observations.extend([
+            {"slot": physical_slot, "hero": hero, "confidence": .97,
+             "source": "team_portrait_assignment", "timestamp_sec": 100.0},
+            {"slot": physical_slot, "hero": hero, "confidence": .97,
+             "source": "team_portrait_assignment", "timestamp_sec": 100.6},
+        ])
+        events.append({
+            "slot": physical_slot,
+            "timestamp_sec": 10.0 + index,
+            "stable_through_sec": 10.5 + index,
+            "placeholder_observed": True,
+            "final_slot_verified": True,
+            "final_artwork_persisted": True,
+        })
+
+    provenance = {
+        "video_match_verified": True,
+        "layout_validated": True,
+        "slot_semantics": "chronology_unknown",
+    }
+    result = suggest_pick_order_from_game_evidence(
+        raw_game, observations, provenance=provenance,
+        complete_frame_verified=True, lock_events=events,
+        first_settled_timestamp_sec=100.0, require_lock_events=True,
+    )
+
+    assert result["identity_complete"] is True
+    assert result["batch_order_complete"] is True
+    assert result["order_complete"] is False
+    assert result["picks"] == []
+    assert [batch["batch_label"] for batch in result["proposed_batches"]] == [
+        "B1", "R1/R2", "B2/B3", "R3", "R4", "B4/B5", "R5"
+    ]
+    assert [member["hero"] for member in result["proposed_batches"][1]["members"]] == [
+        "R1", "R2"
+    ]
+
+    manually_assisted = suggest_pick_order_from_game_evidence(
+        raw_game, observations,
+        provenance={
+            **provenance,
+            "manual_layout_assistance": [
+                {"start_sec": 0.0, "end_sec": 100.0, "layout_id": "analysis"}
+            ],
+            "structural_validation_performed": False,
+            "chronology_usable": False,
+        },
+        complete_frame_verified=True, lock_events=events,
+        first_settled_timestamp_sec=100.0, require_lock_events=True,
+    )
+    assert manually_assisted["identity_complete"] is True
+    assert len(manually_assisted["proposed_batches"]) == 7
+    assert manually_assisted["slot_order_validated"] is False
+    assert manually_assisted["batch_order_complete"] is False
+    assert manually_assisted["order_complete"] is False
+
+    manually_assisted_without_lock_gate = suggest_pick_order_from_game_evidence(
+        raw_game, observations,
+        provenance={
+            **provenance,
+            "slot_semantics": "pre_swap_pick_order",
+            "manual_layout_assistance": [{
+                "start_sec": 0.0, "end_sec": 100.0, "layout_id": "standard"
+            }],
+            "structural_validation_performed": False,
+            "chronology_usable": False,
+        },
+        complete_frame_verified=True,
+    )
+    assert manually_assisted_without_lock_gate["identity_complete"] is True
+    assert len(manually_assisted_without_lock_gate["proposed_batches"]) == 7
+    assert manually_assisted_without_lock_gate["slot_order_validated"] is False
+    assert manually_assisted_without_lock_gate["batch_order_complete"] is False
+    assert manually_assisted_without_lock_gate["order_complete"] is False
+    assert manually_assisted_without_lock_gate["proposed_picks"] == []
+
+    events[1]["timestamp_sec"] = events[2]["timestamp_sec"]
+    events[1]["stable_through_sec"] = events[1]["timestamp_sec"] + 0.5
+    paired = suggest_pick_order_from_game_evidence(
+        raw_game, observations, provenance=provenance,
+        complete_frame_verified=True, lock_events=events,
+        first_settled_timestamp_sec=100.0, require_lock_events=True,
+    )
+    assert paired["batch_order_complete"] is True
+    assert paired["order_complete"] is False
+
+    events[4]["timestamp_sec"], events[5]["timestamp_sec"] = (
+        events[5]["timestamp_sec"], events[4]["timestamp_sec"]
+    )
+    events[4]["stable_through_sec"] = events[4]["timestamp_sec"] + 0.5
+    crossed = suggest_pick_order_from_game_evidence(
+        raw_game, observations, provenance=provenance,
+        complete_frame_verified=True, lock_events=events,
+        first_settled_timestamp_sec=100.0, require_lock_events=True,
+    )
+    assert crossed["batch_order_complete"] is False
+    assert "lock_event_sequence_conflicts_with_canonical_batches" in crossed["ambiguity_reasons"]
+
+
+def test_unordered_lock_review_abstains_on_invalid_timestamps():
+    raw_game = {
+        "game_id": "invalid-lock-time",
+        "blue_picks": [f"B{i}" for i in range(1, 6)],
+        "red_picks": [f"R{i}" for i in range(1, 6)],
+    }
+    for event in (
+        {"slot": "blue_pick1"},
+        {"slot": "blue_pick1", "timestamp_sec": None, "stable_through_sec": None},
+        {"slot": "blue_pick1", "timestamp_sec": "unknown", "stable_through_sec": 1.0},
+        {"slot": "blue_pick1", "timestamp_sec": float("nan"), "stable_through_sec": 1.0},
+        {"slot": "blue_pick1", "timestamp_sec": float("inf"), "stable_through_sec": 1.0},
+    ):
+        result = suggest_pick_order_from_game_evidence(
+            raw_game, [],
+            provenance={
+                "video_match_verified": True,
+                "layout_validated": True,
+                "slot_semantics": "chronology_unknown",
+            },
+            complete_frame_verified=True,
+            lock_events=[event],
+            first_settled_timestamp_sec=100.0,
+            require_lock_events=True,
+        )
+
+        assert result["batch_order_complete"] is False
+        assert result["order_complete"] is False
+        assert "missing_lock_events" in result["ambiguity_reasons"]
+
+
 def test_evaluator_requires_current_v2_holdout_and_fails_closed_on_bad_results(tmp_path):
     holdout = tmp_path / "holdout.json"
     registry = tmp_path / "exclusions.json"
@@ -264,10 +410,12 @@ def test_capture_evidence_rejects_tied_events_and_unverified_elimination(tmp_pat
     }]}
     evidence.write_text(json.dumps(payload), encoding="utf-8")
     command = ("--evidence-json", evidence, "--output-dir", output)
-    assert _run("capture_complete_drafts", *command).returncode == 0
+    assert _run("capture_complete_drafts", *command).returncode == 1
     report = json.loads((output / "report.json").read_text(encoding="utf-8"))
-    assert report["games"][0]["order_complete"] is True
-    assert all("lock_timestamp_sec" in pick for pick in report["games"][0]["picks"])
+    assert report["games"][0]["batch_order_complete"] is True
+    assert report["games"][0]["order_complete"] is False
+    assert report["games"][0]["picks"] == []
+    assert len(report["games"][0]["proposed_batches"]) == 7
 
     payload["games"][0]["lock_events"][1]["timestamp_sec"] = 10.0
     evidence.write_text(json.dumps(payload), encoding="utf-8")

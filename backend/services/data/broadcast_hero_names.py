@@ -56,6 +56,9 @@ def read_broadcast_hero_names(
     frame, VOD, or OCR image is retained by this function.
     """
     active = detect_active_video_bounds(frame)
+    from backend.services.data.complete_draft import resolve_slot_mapping
+
+    slot_mapping = resolve_slot_mapping(layout)
     slots = {
         slot: bounds
         for slot, bounds in slot_bounds_for_frame(
@@ -93,14 +96,18 @@ def read_broadcast_hero_names(
             rx, ry = np.mean(box, axis=0) / 4
             px = x0 + (x1 - x0) - 1 - ry
             py = y0 + rx
-            matched = match_hero_name(str(text), list(raw_game.get(f"{team}_picks", [])))
-            if matched is None:
-                continue
-            hero, name_score = matched
-            for slot, (sx, sy, sw, sh) in team_slots.items():
+            for physical_slot, (sx, sy, sw, sh) in team_slots.items():
                 if sx <= px < sx + sw and sy <= py < sy + sh:
+                    logical_slot = slot_mapping[physical_slot]
+                    logical_team = logical_slot.split("_pick", 1)[0]
+                    matched = match_hero_name(
+                        str(text), list(raw_game.get(f"{logical_team}_picks", []))
+                    )
+                    if matched is None:
+                        break
+                    hero, name_score = matched
                     observations.append({
-                        "slot": slot,
+                        "slot": logical_slot,
                         "hero": hero,
                         "confidence": round(min(score, name_score), 4),
                         "source": "broadcast_name",

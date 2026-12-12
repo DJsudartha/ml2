@@ -6,12 +6,15 @@ Visual completeness is a review candidate, never automatic pick-lock confirmatio
 from __future__ import annotations
 
 from collections import deque
+from copy import deepcopy
 from itertools import permutations
+import math
 from pathlib import Path
 import queue
 import re
 import subprocess
 import threading
+import time
 
 import cv2
 import numpy as np
@@ -49,12 +52,86 @@ def portrait_similarity(a, b):
     return max(spatial, color)
 
 
+def same_locked_artwork(a, b, *, minimum_similarity=0.85):
+    """Require spatial evidence for the same settled slot image.
+
+    Color histograms are useful for matching portraits across framing changes,
+    but overlays can share a portrait's colors. Lock persistence compares crops
+    from the same physical slot and therefore fails closed on spatial mismatch.
+    """
+    if not isinstance(a, np.ndarray) or not isinstance(b, np.ndarray) or a.shape != b.shape:
+        return False
+    return similarity(a, b) >= minimum_similarity
+
+
 def analysis_image(frame):
     """Reduce spatial work while preserving every temporal observation."""
     height, width = frame.shape[:2]
     return (
         cv2.resize(frame, (640, round(height * 640 / width))) if width > 640 else frame
     )
+
+
+def resolve_slot_mapping(layout, *, allow_legacy_empty=False):
+    """Resolve physical portrait rectangles to canonical logical pick slots.
+
+    The owner-confirmed tournament default assigns the five leftmost rectangles
+    to Blue from left to right and the five rightmost rectangles to Red from
+    right to left. A registered layout may override that convention with a
+    complete physical-key to logical-key ``slot_mapping``.
+    """
+    logical_slots = {
+        f"{team}_pick{index}"
+        for team in ("blue", "red")
+        for index in range(1, 6)
+    }
+    all_rectangles = layout.get("slots")
+    if allow_legacy_empty and not all_rectangles:
+        return {slot: slot for slot in logical_slots}
+    if (not isinstance(all_rectangles, dict)
+            or any(not isinstance(key, str) or not key for key in all_rectangles)):
+        raise ValueError("Registered layouts must define physical slot rectangles")
+    physical_slots = {key: rect for key, rect in all_rectangles.items() if "_pick" in key}
+    if set(physical_slots) != logical_slots:
+        raise ValueError(
+            "Registered layouts must use the ten supported blue_pick/red_pick geometry keys"
+        )
+
+    if "slot_mapping" in layout:
+        configured = layout["slot_mapping"]
+        if (not isinstance(configured, dict)
+                or set(configured) != set(physical_slots)
+                or any(not isinstance(target, str) for target in configured.values())
+                or set(configured.values()) != logical_slots
+                or len(set(configured.values())) != len(logical_slots)):
+            raise ValueError(
+                "slot_mapping must map every physical slot exactly once to the ten logical pick slots"
+            )
+        return dict(configured)
+
+    centers = []
+    for slot, rectangle in physical_slots.items():
+        if (not isinstance(rectangle, (list, tuple)) or len(rectangle) != 4
+                or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                       or not math.isfinite(value) for value in rectangle)
+                or rectangle[2] <= 0 or rectangle[3] <= 0):
+            raise ValueError("Physical pick slot rectangles must contain finite x, y, width, and height")
+        centers.append((rectangle[0] + rectangle[2] / 2, slot))
+    centers.sort()
+    if any(right[0] - left[0] <= 1e-9 for left, right in zip(centers, centers[1:])):
+        raise ValueError("Default slot mapping requires distinct horizontal slot centers")
+
+    mapping = {}
+    for index, (_, physical) in enumerate(centers[:5], start=1):
+        mapping[physical] = f"blue_pick{index}"
+    for index, (_, physical) in enumerate(reversed(centers[5:]), start=1):
+        mapping[physical] = f"red_pick{index}"
+    return mapping
+
+
+def _logical_slot_bounds(physical_bounds, mapping):
+    return {mapping.get(physical, physical): bounds
+            for physical, bounds in physical_bounds.items()}
 
 
 class CompletionTracker:
@@ -69,11 +146,13 @@ class CompletionTracker:
         calibrated = analysis_image(baseline)
         self.shape = calibrated.shape
         self.active_bounds = detect_active_video_bounds(calibrated)
-        self.bounds = slot_bounds_for_frame(
+        self.physical_bounds = slot_bounds_for_frame(
             layout,
             calibrated.shape,
             active_bounds=self.active_bounds,
         )
+        self._active_slot_mapping = resolve_slot_mapping(layout, allow_legacy_empty=True)
+        self.bounds = _logical_slot_bounds(self.physical_bounds, self._active_slot_mapping)
         self.anchor_bounds = slot_bounds_for_frame(
             {
                 "coordinate_space": "normalized",
@@ -108,10 +187,67 @@ class CompletionTracker:
         self.anchor_frames = 0
         self.completion_observations = []
         self.completion_frames = []
+        self.completion_identity_observations = []
+        self.previous_identity_observation = None
         self.placeholder_seen = set()
         self.lock_candidates = {}
         self.lock_event_crops = {}
         self.lock_events = []
+        self._unobserved_preserved_locks = set()
+        self._visual_change_after_lock = set()
+        self._interrupted_lock_candidates = set()
+        self._visual_change_before_lock = set()
+        self.layout_state = None
+        self._layout_controller = None
+        self._active_geometry_layout = layout
+        adaptive = layout.get("adaptive_panels", {})
+        if adaptive.get("enabled") is True:
+            from backend.services.data.adaptive_pick_panels import AdaptiveLayoutController
+
+            self._layout_controller = AdaptiveLayoutController(
+                adaptive.get("registry", {"layout": layout}),
+                validation_interval_sec=adaptive.get("validation_interval_sec", .25),
+                discovery_cooldown_sec=adaptive.get("discovery_cooldown_sec", 5.),
+                inconclusive_grace_sec=adaptive.get("inconclusive_grace_sec", 5.),
+                stable_frames=adaptive.get("stable_frames", 3),
+            )
+
+    def _interrupt_layout_continuity(self):
+        # Verified locks and earlier evidence survive an interruption in geometry.
+        self._unobserved_preserved_locks.update(self.lock_event_crops)
+        self.previous = {}
+        self.previous_complete = None
+        self.previous_identity_observation = None
+        self.candidate, self.run = None, 0
+        self.lock_candidates = {slot: value for slot, value in self.lock_candidates.items()
+                                if slot in self.lock_event_crops}
+        self._interrupted_lock_candidates.intersection_update(self.lock_candidates)
+
+    def validate_layout(self, frame, time_sec):
+        """Validate a geometry observation without resetting established draft facts."""
+        if self._layout_controller is None:
+            return True
+        analysis = analysis_image(frame)
+        result = self._layout_controller.observe(analysis, time_sec)
+        self.layout_state = deepcopy(result)
+        self.layout_state["slot_mapping_validated"] = False
+        if not result["accepted"]:
+            self._interrupt_layout_continuity()
+            return False
+        if result["transition"] is not None:
+            self._interrupt_layout_continuity()
+        self.shape = analysis.shape
+        self._active_geometry_layout = self._layout_controller.layouts[result["layout_id"]]
+        mapping = resolve_slot_mapping(self._active_geometry_layout)
+        self._active_slot_mapping = mapping
+        self.physical_bounds = dict(result["slots"])
+        self.bounds = _logical_slot_bounds(self.physical_bounds, mapping)
+        self.layout_state["slot_mapping_validated"] = True
+        self.layout_state["physical_to_logical_slot_mapping"] = dict(mapping)
+        self.layout_state["identity_slot_geometry_validated"] = (
+            self._active_geometry_layout.get("identity_crop_geometry_verified") is True
+        )
+        return bool(result["accepted"])
 
     def observe_slot_locks(self, filled, time_sec, *, geometry_ok=True):
         """Retain only stable final-card transitions, not transient hovers."""
@@ -124,15 +260,38 @@ class CompletionTracker:
             if self.freeze_first_lock and slot in self.lock_event_crops:
                 continue
             observed = filled.get(slot)
+            candidate = self.lock_candidates.get(slot)
+            if slot in self.lock_event_crops and candidate is not None:
+                if observed is None or not same_locked_artwork(observed, candidate["last_crop"]):
+                    self._unobserved_preserved_locks.add(slot)
+                    self._visual_change_after_lock.add(slot)
+                    continue
+                self._unobserved_preserved_locks.discard(slot)
+            elif slot in self._interrupted_lock_candidates:
+                if observed is None:
+                    self.placeholder_seen.add(slot)
+                    self.lock_candidates.pop(slot, None)
+                    self._interrupted_lock_candidates.discard(slot)
+                    continue
+                if candidate is None or not same_locked_artwork(observed, candidate["last_crop"]):
+                    continue
+                # The pre-lock visual changed and later returned. Start a fresh
+                # stability window at the return; do not backdate commitment.
+                candidate = {
+                    "first_seen_sec": time_sec,
+                    "last_seen_sec": time_sec,
+                    "first_crop": observed.copy(),
+                    "last_crop": observed.copy(),
+                }
+                self.lock_candidates[slot] = candidate
+                self._interrupted_lock_candidates.discard(slot)
+                continue
             if observed is None:
                 self.placeholder_seen.add(slot)
                 self.lock_candidates.pop(slot, None)
                 self.lock_event_crops.pop(slot, None)
                 continue
-            candidate = self.lock_candidates.get(slot)
-            if candidate is None or portrait_similarity(
-                observed, candidate["last_crop"]
-            ) < 0.85:
+            if candidate is None:
                 candidate = {
                     "first_seen_sec": time_sec,
                     "last_seen_sec": time_sec,
@@ -142,6 +301,14 @@ class CompletionTracker:
                 self.lock_candidates[slot] = candidate
                 self.lock_event_crops.pop(slot, None)
             else:
+                if not same_locked_artwork(observed, candidate["last_crop"]):
+                    if slot not in self.lock_event_crops:
+                        self._visual_change_before_lock.add(slot)
+                        self._interrupted_lock_candidates.add(slot)
+                    else:
+                        self._unobserved_preserved_locks.add(slot)
+                        self._visual_change_after_lock.add(slot)
+                    continue
                 candidate["last_seen_sec"] = time_sec
                 candidate["last_crop"] = observed.copy()
                 if (time_sec - candidate["first_seen_sec"] >= 0.3 and
@@ -162,13 +329,14 @@ class CompletionTracker:
                 "stable_through_sec": candidate["last_seen_sec"] if candidate else None,
                 "placeholder_observed": slot in self.placeholder_seen,
                 "final_slot_verified": bool(accepted),
+                "visual_change_before_lock": slot in self._visual_change_before_lock,
+                "visual_change_after_lock": slot in self._visual_change_after_lock,
                 "final_artwork_persisted": bool(
-                    accepted and candidate["first_seen_sec"] < settled_timestamp_sec
-                    and (settled_filled is None or (
-                        slot in settled_filled and portrait_similarity(
-                            candidate["last_crop"], settled_filled[slot]
-                        ) >= 0.85
-                    ))
+                    accepted and slot not in self._unobserved_preserved_locks
+                    and candidate["first_seen_sec"] < settled_timestamp_sec
+                    and settled_filled is not None
+                    and slot in settled_filled
+                    and same_locked_artwork(candidate["last_crop"], settled_filled[slot])
                 ),
             })
         self.lock_events = events
@@ -182,6 +350,8 @@ class CompletionTracker:
         }
 
     def anchor_score(self, frame):
+        if self._layout_controller is not None:
+            return 1.0 if self.layout_state and self.layout_state["accepted"] else 0.0
         anchors = self.layout.get("anchors", [])
         if not anchors or not all(a.get("hashes") for a in anchors):
             return _anchor_score(
@@ -212,7 +382,7 @@ class CompletionTracker:
         portraits can therefore precede ten normal-sized, non-overlapping cards.
         A layout without a reviewed border band keeps its existing behavior.
         """
-        settings = self.layout.get("completion", {})
+        settings = self._active_geometry_layout.get("completion", {})
         band = settings.get("settled_border_band")
         if band is None:
             return None
@@ -229,7 +399,7 @@ class CompletionTracker:
         scores = {}
         for team in ("blue", "red"):
             slots = sorted(
-                (bounds for slot, bounds in self.bounds.items()
+                (bounds for slot, bounds in self.physical_bounds.items()
                  if slot.startswith(f"{team}_pick")),
                 key=lambda bounds: bounds[0],
             )
@@ -248,7 +418,7 @@ class CompletionTracker:
         scores = self.settled_border_scores(frame)
         if scores is None:
             return True, None
-        settings = self.layout.get("completion", {})
+        settings = self._active_geometry_layout.get("completion", {})
         threshold = settings.get("settled_border_dark_fraction", 0.7)
         required = settings.get("settled_required_separators", {})
         accepted = all(
@@ -261,9 +431,12 @@ class CompletionTracker:
     def observe(self, frame, time_sec):
         self.frames_examined += 1
         analysis = analysis_image(frame)
+        if self._layout_controller is not None and not self.validate_layout(analysis, time_sec):
+            return None
         if analysis.shape != self.shape:
             self.candidate, self.run = None, 0
             self.completion_frames = []
+            self.completion_identity_observations = []
             return None
         anchor = self.anchor_score(analysis)
         if anchor is None or anchor < self.layout.get("completion", {}).get(
@@ -271,6 +444,7 @@ class CompletionTracker:
         ):
             self.candidate, self.run = None, 0
             self.completion_frames = []
+            self.completion_identity_observations = []
             return None
         self.anchor_frames += 1
         filled = {}
@@ -329,9 +503,11 @@ class CompletionTracker:
             self.incomplete_seen = True
             self.candidate, self.run = None, 0
             self.completion_frames = []
+            self.completion_identity_observations = []
         elif not stable:
             self.candidate, self.run = None, 0
             self.completion_frames = []
+            self.completion_identity_observations = []
         elif self.incomplete_seen and not self.swap_seen:
             if self.candidate is None:
                 self.candidate = self.previous_complete or (frame.copy(), time_sec)
@@ -342,10 +518,18 @@ class CompletionTracker:
                         (self.pick_crops(previous_frame), previous_time)
                     ]
                     self.completion_frames = [(previous_frame.copy(), previous_time)]
+                    self.completion_identity_observations = (
+                        [self.previous_identity_observation]
+                        if self.previous_identity_observation is not None else []
+                    )
             self.completion_observations.append((self.pick_crops(frame), time_sec))
             self.completion_observations = self.completion_observations[-self.minimum_frames :]
             self.completion_frames.append((frame.copy(), time_sec))
             self.completion_frames = self.completion_frames[-self.minimum_frames:]
+            self.completion_identity_observations.append(
+                self.identity_crops(frame, timestamp_sec=time_sec)
+            )
+            self.completion_identity_observations = self.completion_identity_observations[-self.minimum_frames:]
             self.run += 1
             if self.run >= self.minimum_frames:
                 selected, timestamp = self.candidate
@@ -369,6 +553,8 @@ class CompletionTracker:
                     "swap_detected_before_selection": False,
                     "needs_human_lock_confirmation": True,
                     "settled_separator_scores": geometry_scores,
+                    **({"adaptive_layout": deepcopy(self.layout_state), "chronology_usable": False}
+                       if self._layout_controller is not None else {}),
                 }
         for slot, observed in filled.items():
             if slot not in self.history or (
@@ -380,6 +566,10 @@ class CompletionTracker:
         self.previous_complete = (
             (frame.copy(), time_sec) if len(filled) == 10 and geometry_ok else None
         )
+        self.previous_identity_observation = (
+            self.identity_crops(frame, timestamp_sec=time_sec)
+            if len(filled) == 10 and geometry_ok else None
+        )
         return None
 
     def pick_crops(self, frame):
@@ -390,6 +580,36 @@ class CompletionTracker:
             for slot, crop in self.crops(analysis).items()
             if "_pick" in slot
         }
+
+    def identity_crops(self, frame, *, timestamp_sec=None):
+        """Snapshot raw source pixels and the geometry used for each identity crop."""
+        height, width = frame.shape[:2]
+        analysis_height, analysis_width = self.shape[:2]
+        if self._layout_controller is not None and not (
+            self.layout_state and self.layout_state["accepted"]
+        ):
+            return {"crops": {}, "source_bounds": {}, "timestamp_sec": timestamp_sec,
+                    "source_shape": tuple(frame.shape), "layout_state": deepcopy(self.layout_state)}
+        expected_shape = ((round(height * 640 / width), 640, *frame.shape[2:])
+                          if width > 640 else frame.shape)
+        if expected_shape != self.shape:
+            return {"crops": {}, "source_bounds": {}, "timestamp_sec": timestamp_sec,
+                    "source_shape": tuple(frame.shape), "layout_state": deepcopy(self.layout_state)}
+        scale_x, scale_y = width / analysis_width, height / analysis_height
+        bounds = {}
+        crops = {}
+        for slot, (x, y, w, h) in self.bounds.items():
+            if "_pick" not in slot:
+                continue
+            x0, y0 = round(x * scale_x), round(y * scale_y)
+            x1, y1 = round((x + w) * scale_x), round((y + h) * scale_y)
+            if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
+                continue
+            bounds[slot] = (x0, y0, x1 - x0, y1 - y0)
+            crops[slot] = frame[y0:y1, x0:x1].copy()
+        return {"crops": crops, "source_bounds": bounds,
+                "timestamp_sec": timestamp_sec, "source_shape": tuple(frame.shape),
+                "layout_state": deepcopy(self.layout_state)}
 
 
 class ReferenceCompletionTracker(CompletionTracker):
@@ -416,6 +636,8 @@ class ReferenceCompletionTracker(CompletionTracker):
     def observe(self, frame, time_sec):
         self.frames_examined += 1
         analysis = analysis_image(frame)
+        if self._layout_controller is not None and not self.validate_layout(analysis, time_sec):
+            return None
         if analysis.shape != self.shape:
             self.run, self.candidate = 0, None
             return None
@@ -512,17 +734,23 @@ class ReferenceCompletionTracker(CompletionTracker):
             self.run, self.candidate = 0, None
             self.completion_observations = []
             self.completion_frames = []
+            self.completion_identity_observations = []
         elif self.incomplete_seen:
             if self.candidate is None:
                 self.candidate = (frame.copy(), time_sec)
                 self.completion_observations = []
                 self.completion_frames = []
+                self.completion_identity_observations = []
             self.completion_observations.append((self.pick_crops(frame), time_sec))
             self.completion_observations = self.completion_observations[
                 -self.minimum_frames :
             ]
             self.completion_frames.append((frame.copy(), time_sec))
             self.completion_frames = self.completion_frames[-self.minimum_frames :]
+            self.completion_identity_observations.append(
+                self.identity_crops(frame, timestamp_sec=time_sec)
+            )
+            self.completion_identity_observations = self.completion_identity_observations[-self.minimum_frames:]
             self.run += 1
             if self.run >= self.minimum_frames:
                 selected, timestamp = self.candidate
@@ -538,6 +766,8 @@ class ReferenceCompletionTracker(CompletionTracker):
                     "swap_detected_before_selection": False,
                     "needs_human_lock_confirmation": True,
                     "settled_separator_scores": geometry_scores,
+                    **({"adaptive_layout": deepcopy(self.layout_state), "chronology_usable": False}
+                       if self._layout_controller is not None else {}),
                 }
         return None
 
@@ -670,10 +900,17 @@ def collect_last_stable_role_observations(
     return last_stable
 
 
-def find_complete_frame(frames, tracker):
+def find_complete_frame(frames, tracker, *, timings=None):
     """Return the first validated complete frame without writing it to disk."""
     for frame, timestamp in frames:
-        result = tracker.observe(frame, timestamp)
+        started = time.perf_counter()
+        try:
+            result = tracker.observe(frame, timestamp)
+        finally:
+            if timings is not None:
+                timings["layout_detection_ms"] = timings.get("layout_detection_ms", 0.0) + (
+                    time.perf_counter() - started
+                ) * 1000.0
         if result is not None:
             return result
         if tracker.swap_seen:

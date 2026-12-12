@@ -750,3 +750,12 @@ Keep the pinned Hero Vision model and expanded gallery as the development-primar
 The next phase should investigate the owner-confirmed nine-hero snapshot direction: capture several authorized frames after B4/B5 are committed and before R5 is committed; recognize nine logical slots; establish R5 only from final-selection or independently verified completed-roster evidence; then reconstruct `B1 → {R1,R2} → {B2,B3} → R3 → R4 → {B4,B5} → R5`, with paired batches unordered. The owner-confirmed no-swap-before-completion convention is a design assumption, not validation. Keep commitment, identity, and chronology evidence separate. Dynamic portrait-cell geometry may become a follow-up if stage-reviewed evidence requires it; #117 concerns manual geometry interpolation/normalization, not state-dependent crop cells.
 
 This development phase is closed pending PR review. Seven-batch extraction and the nine-hero method remain unvalidated/unimplemented, Hirara automation remains unresolved, and intermediate MPL ID geometry remains experimental. T2/T3 gates remain disabled; no protected evaluation results were produced; the 30-game cohort was not expanded. Private visual/media evidence and manifests are retained outside Git.
+
+### Follow-up issues
+
+- [#120 — Prototype authorized nine-hero snapshot extraction](https://github.com/DJsudartha/ml2/issues/120)
+- [#121 — Diagnose authorized VOD acquisition failures without bypassing source controls](https://github.com/DJsudartha/ml2/issues/121)
+- [#122 — Investigate Hirara OOD rejection and unmapped new heroes](https://github.com/DJsudartha/ml2/issues/122)
+- [#123 — Measure MPL ID portrait-cell geometry across draft stages](https://github.com/DJsudartha/ml2/issues/123) (blocked pending stage-verified authorized frames)
+- [#124 — Validate Hero Vision across bounded MPL ID, PH, and MY development crops](https://github.com/DJsudartha/ml2/issues/124)
+- [#125 — Validate full-game team assignment and seven-batch chronology](https://github.com/DJsudartha/ml2/issues/125) (blocked by #120 and #124)

@@ -435,3 +435,12 @@ Keep the pinned Hero Vision model and expanded MLBBDex gallery as the developmen
 The owner confirms the current professional-draft convention that players cannot swap heroes before all ten have been selected; the broadcast may rearrange them after completion. This is a project design assumption for the next phase, not a validated extractor result. Investigate a small set of usable frames after B4/B5 commitment and before R5 commitment, recognize the nine heroes by logical slots, and identify R5 only from final-selection or independently verified completed-roster evidence. Reconstruct `B1 → {R1,R2} → {B2,B3} → R3 → R4 → {B4,B5} → R5`; preserve unordered membership within paired batches. Do not infer commitment from recognition or roster consistency alone.
 
 This phase is closed for development pending PR review. Complete seven-batch extraction is unvalidated; the nine-hero strategy is not implemented; Hirara recognition remains unresolved; dynamic intermediate-state geometry is not established. T2/T3 remain disabled, no protected evaluation result was produced, and the 30-game cohort was not expanded. Saved media, crop evidence, manifests and model/gallery artifacts remain in the local private evidence tree and are excluded from the PR.
+
+### Follow-up issues
+
+- [#120 — Prototype authorized nine-hero snapshot extraction](https://github.com/DJsudartha/ml2/issues/120)
+- [#121 — Diagnose authorized VOD acquisition failures without bypassing source controls](https://github.com/DJsudartha/ml2/issues/121)
+- [#122 — Investigate Hirara OOD rejection and unmapped new heroes](https://github.com/DJsudartha/ml2/issues/122)
+- [#123 — Measure MPL ID portrait-cell geometry across draft stages](https://github.com/DJsudartha/ml2/issues/123) (blocked pending stage-verified authorized frames)
+- [#124 — Validate Hero Vision across bounded MPL ID, PH, and MY development crops](https://github.com/DJsudartha/ml2/issues/124)
+- [#125 — Validate full-game team assignment and seven-batch chronology](https://github.com/DJsudartha/ml2/issues/125) (blocked by #120 and #124)

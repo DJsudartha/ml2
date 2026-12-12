@@ -4,9 +4,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -122,11 +124,25 @@ def _write_report(path: Path, report: dict) -> None:
 
 
 def run_authorized_vod_scan(args) -> int:
+    """Run the bounded scan with ephemeral candidate-frame storage."""
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix="nine-hero-candidate-frames-", dir=args.output_dir
+    ) as temporary_frames:
+        return _run_authorized_vod_scan(args, Path(temporary_frames))
+
+
+def _run_authorized_vod_scan(args, scan_frames_dir: Path) -> int:
     """Stream one rights-cleared cohort game over a strict time window."""
+    pipeline_started = time.perf_counter()
     if args.duration_sec <= 0 or args.duration_sec > MAX_SCAN_SECONDS:
         raise ValueError(f"Bounded scan duration must be in (0, {MAX_SCAN_SECONDS}] seconds")
     if args.start_sec < 0:
         raise ValueError("Scan start must be nonnegative")
+    if args.max_recognition_candidates < 1 or args.max_recognition_candidates > 60:
+        raise ValueError("Recognition candidate limit must be in [1, 60]")
+    if args.recognition_cooldown_sec < 0 or not math.isfinite(args.recognition_cooldown_sec):
+        raise ValueError("Recognition cooldown must be finite and nonnegative")
     entry = _manifest_entry(args.manifest, args.game_id)
     video_id = entry.get("video_id")
     if video_id in BLOCKED_VIDEO_IDS:
@@ -141,12 +157,16 @@ def run_authorized_vod_scan(args) -> int:
     rights = require_media_rights(args.media_rights_file, {source["channel_id"]})
     rights_sha256 = hashlib.sha256(args.media_rights_file.read_bytes()).hexdigest()
 
+    metadata_started = time.perf_counter()
     info = video_info(entry["vod_url"])
+    vod_metadata_ms = (time.perf_counter() - metadata_started) * 1000
     if info.get("id") != video_id or info.get("channel_id") != source["channel_id"]:
         raise UnverifiedGameVodError("selected VOD ID or official channel did not verify")
+    verification_started = time.perf_counter()
     verified = verify_game_video(
         info, _raw_game_metadata(roster_record, args.game_id), entry, source_registry
     )
+    vod_verification_ms = (time.perf_counter() - verification_started) * 1000
     if args.start_sec + args.duration_sec >= float(info.get("duration") or 0):
         raise ValueError("Bounded window reaches the VOD end; refusing a possible full-game scan")
 
@@ -180,7 +200,6 @@ def run_authorized_vod_scan(args) -> int:
     )
     profiles: dict[str, dict] = {}
     observations = []
-    scan_frames_dir = args.output_dir / "candidate-source-frames"
     scan_frames_dir.mkdir(parents=True, exist_ok=True)
     command = _decode_command(info, args.start_sec, args.duration_sec)
     frame_iterator = iter(decoded_frames(
@@ -190,10 +209,15 @@ def run_authorized_vod_scan(args) -> int:
         use_timestamps=True,
     ))
     timings = {
-        "vod_metadata_ms": 0.0,
+        "vod_metadata_ms": round(vod_metadata_ms, 3),
+        "vod_verification_ms": round(vod_verification_ms, 3),
         "decoder_wait_ms": 0.0,
-        "layout_detection_ms": 0.0,
+        "tracker_observe_ms": 0.0,
         "candidate_state_analysis_ms": 0.0,
+        "candidate_selection_ms": 0.0,
+        "source_crop_extraction_ms": 0.0,
+        "recognition_wall_ms": 0.0,
+        "roster_assignment_wall_ms": 0.0,
         "frames_decoded": 0,
     }
     started = time.perf_counter()
@@ -210,7 +234,7 @@ def run_authorized_vod_scan(args) -> int:
                 continue
             before = time.perf_counter()
             tracker.observe(frame, timestamp)
-            timings["layout_detection_ms"] += (time.perf_counter() - before) * 1000
+            timings["tracker_observe_ms"] += (time.perf_counter() - before) * 1000
             before = time.perf_counter()
             try:
                 observation, geometry = observation_from_tracker(
@@ -237,7 +261,8 @@ def run_authorized_vod_scan(args) -> int:
                     "geometry_validated": False,
                     "locked_slots": [],
                     "visible_hero_slots": [],
-                    "obstructed_slots": [],
+                    "obstructed_slots": None,
+                    "slot_content_status": "unknown_pending_identity_recognition",
                     "r5_locked": None,
                     "pre_swap_confirmed": False,
                 })
@@ -274,20 +299,29 @@ def run_authorized_vod_scan(args) -> int:
             "manual_layout_id": args.manual_layout_id,
         },
         "layout_profiles": profiles,
-        "observations": observations,
+        "observations": [
+            {key: value for key, value in item.items() if key != "frame_path"}
+            for item in observations
+        ],
     }
     frame_manifest_path = args.output_dir / "frame-observations.json"
     frame_manifest_path.write_text(
         json.dumps(frame_manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
+    selection_started = time.perf_counter()
     candidates, selection_metrics = stable_snapshot_candidates(observations, profiles)
+    timings["candidate_selection_ms"] = round(
+        (time.perf_counter() - selection_started) * 1000, 3
+    )
     recognition_attempts = []
     accepted_candidate = None
     accepted_recognition = None
     final_rosters = None
     roster_source = None
     engine = None
+    gallery_release = None
+    recognition_contract = None
     if args.final_roster_json:
         roster_payload = load_json(args.final_roster_json)
         if (
@@ -304,6 +338,21 @@ def run_authorized_vod_scan(args) -> int:
         gallery_release = validate_gallery_release(args.gallery_dir, args.gallery_manifest)
         from backend.services.data.hero_vision_recognition import HeroVisionEngine
         engine = HeroVisionEngine.from_local_model(args.hero_vision_model_dir)
+        model_files = {
+            name: hashlib.sha256((args.hero_vision_model_dir / name).read_bytes()).hexdigest()
+            for name in engine.MODEL_FILES
+        }
+        recognition_contract = {
+            "engine_id": engine.engine_id,
+            "model_revision": engine.model_revision,
+            "artifact_signature": engine.artifact_signature,
+            "model_file_sha256": model_files,
+            "preprocessing": engine.preprocessing,
+            "gallery_release_id": gallery_release["release_id"],
+            "gallery_manifest_sha256": hashlib.sha256(
+                args.gallery_manifest.read_bytes()
+            ).hexdigest(),
+        }
         roster_source = {
             "source_url": roster_payload["source_url"],
             "source_name": roster_payload.get("source_name"),
@@ -322,6 +371,7 @@ def run_authorized_vod_scan(args) -> int:
             profile_for_candidate = profiles[candidate["profile_id"]]
             mapping = profile_for_candidate["slot_mapping"]
             bounds = profile_for_candidate["slot_bounds"]
+            crop_started = time.perf_counter()
             crops_by_logical = {}
             for physical, logical in mapping.items():
                 if logical not in {
@@ -331,6 +381,9 @@ def run_authorized_vod_scan(args) -> int:
                     continue
                 x, y, width, height = bounds[physical]
                 crops_by_logical[logical] = frame[y:y + height, x:x + width].copy()
+            timings["source_crop_extraction_ms"] += (
+                time.perf_counter() - crop_started
+            ) * 1000
             attempt_started = time.perf_counter()
             recognition = recognize_nine_hero_snapshot(
                 crops_by_logical,
@@ -340,21 +393,38 @@ def run_authorized_vod_scan(args) -> int:
                 hero_icon_dir=args.hero_icon_dir,
                 slot_mapping=mapping,
             )
+            recognition_elapsed_ms = (time.perf_counter() - attempt_started) * 1000
             recognition_attempts.append({
                 "timestamp_sec": when,
                 "accepted": recognition.get("accepted") is True,
                 "reason": recognition.get("reason"),
+                "slot_content_status": recognition.get("slot_content_status"),
+                "recognition_contract": recognition_contract,
                 "recognition": recognition,
-                "runtime_ms": round((time.perf_counter() - attempt_started) * 1000, 3),
+                "runtime_ms": round(recognition_elapsed_ms, 3),
             })
+            timings["recognition_wall_ms"] += recognition_elapsed_ms
+            timings["roster_assignment_wall_ms"] += float(
+                recognition.get("roster_assignment_wall_ms", 0.0)
+            )
             last_attempt_sec = when
             if recognition.get("accepted") is True:
                 accepted_candidate = candidate
                 accepted_recognition = recognition
                 break
-        if not gallery_release:
+        if gallery_release is None:
             raise ValueError("Frozen gallery release validation failed")
+    runtime.sample_memory()
     chosen = accepted_candidate or (candidates[0] if candidates else None)
+    if chosen is not None:
+        chosen = {
+            **chosen,
+            "slot_content_status": (
+                accepted_recognition.get("slot_content_status")
+                if accepted_recognition is not None
+                else "not_certified_identity_recognition_pending_or_rejected"
+            ),
+        }
     selected_dir = args.output_dir / "selected"
     selected_dir.mkdir(parents=True, exist_ok=True)
     if any(selected_dir.iterdir()):
@@ -377,9 +447,14 @@ def run_authorized_vod_scan(args) -> int:
         "selection_metrics": selection_metrics,
         "recognition_attempts": recognition_attempts,
         "recognition": accepted_recognition,
+        "recognition_contract": recognition_contract,
+        "recognition_engine_stats": (
+            dict(engine.stats) if engine is not None else None
+        ),
         "final_roster_source": roster_source,
         "reviewed_crop_geometry_binding": profile_review,
         "runtime_ms": timings,
+        "total_pipeline_ms": round((time.perf_counter() - pipeline_started) * 1000, 3),
         "memory": runtime.memory,
         "tracker": {
             "frames_examined": tracker.frames_examined,
@@ -394,6 +469,9 @@ def run_authorized_vod_scan(args) -> int:
         },
         "limitations": [
             "Identity recognition and slot commitment remain separate decisions.",
+            "The tracker does not classify portrait semantics; slot content remains unknown until the existing nine-identity gate accepts it.",
+            "A rejected recognition attempt stays a review candidate; later bounded candidates are tried subject to the configured cooldown.",
+            "Only the selected original full-resolution frame is retained; intermediate candidate source frames are temporary.",
             "R5 is roster-inferred only after four accepted red identities and an independent five-hero final roster.",
             "Proposed batches are development evidence until manually compared with independent chronology labels.",
             "This command processes only the declared bounded window and does not access any blocked video IDs.",
@@ -435,7 +513,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gallery-manifest", type=Path)
     parser.add_argument("--hero-icon-dir", type=Path)
     parser.add_argument("--recognition-cooldown-sec", type=float, default=1.5)
-    parser.add_argument("--max-recognition-candidates", type=int, default=6)
+    parser.add_argument("--max-recognition-candidates", type=int, default=60)
     args = parser.parse_args(argv)
     try:
         if args.scan_vod:

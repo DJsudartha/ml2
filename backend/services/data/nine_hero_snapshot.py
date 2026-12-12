@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Iterable
 
 import cv2
@@ -154,9 +155,11 @@ def _observation_rejections(
     visible = observation.get("visible_hero_slots")
     if not isinstance(visible, list) or len(visible) != 9 or set(visible) != expected:
         reasons.append("nine_hero_portraits_not_visible")
-    obstructed = observation.get("obstructed_slots", [])
-    if not isinstance(obstructed, list) or any(slot in expected for slot in obstructed):
+    obstructed = observation.get("obstructed_slots")
+    if isinstance(obstructed, list) and any(slot in expected for slot in obstructed):
         reasons.append("portrait_obstructed")
+    elif obstructed is not None and not isinstance(obstructed, list):
+        reasons.append("slot_obstruction_evidence_invalid")
     r5_evidence = observation.get("r5_state_evidence")
     if observation.get("r5_locked") is not False:
         reasons.append(
@@ -270,7 +273,11 @@ def stable_snapshot_candidates(
             previous_timestamp, previous_signature = previous
             if timestamp > previous_timestamp and signature == previous_signature:
                 if timestamp - previous_timestamp >= minimum_stability_span_sec:
-                    candidates.append({**observation, "commitment_verified": True})
+                    candidates.append({
+                        **observation,
+                        "commitment_verified": True,
+                        "candidate_readiness": "provisional_pending_identity_and_content_checks",
+                    })
                     if len(candidates) >= maximum_candidates:
                         break
             elif timestamp <= previous_timestamp:
@@ -393,7 +400,10 @@ def observation_from_tracker(
         "slot_mapping": mapping,
         "locked_slots": locked_slots,
         "visible_hero_slots": visible_slots,
-        "obstructed_slots": [],
+        # The tracker verifies persistent artwork/locks, not semantic portrait
+        # content. Keep obstruction unknown until recognition gates inspect crops.
+        "obstructed_slots": None,
+        "slot_content_status": "unknown_pending_identity_recognition",
         "r5_locked": True if r5_stable_lock else False if r5_uncommitted else None,
         "r5_state_evidence": r5_state_evidence,
         "pre_swap_confirmed": getattr(tracker, "swap_seen", None) is False,
@@ -449,6 +459,8 @@ def recognize_nine_hero_snapshot(
         f"blue_pick{index}": [crops_by_logical_slot[f"blue_pick{index}"]]
         for index in range(1, 6)
     }
+    engine_score_before = float(getattr(engine, "stats", {}).get("score_team_ms", 0.0))
+    team_match_started = perf_counter()
     blue = match_team_portraits(
         blue_slots,
         references_by_team["blue"],
@@ -466,6 +478,9 @@ def recognize_nine_hero_snapshot(
         engine=engine,
         preprocessing=getattr(engine, "preprocessing", "baseline"),
     )
+    team_match_wall_ms = (perf_counter() - team_match_started) * 1000
+    engine_score_after = float(getattr(engine, "stats", {}).get("score_team_ms", 0.0))
+    assignment_wall_ms = max(0.0, team_match_wall_ms - (engine_score_after - engine_score_before))
     red_rows = red.get("slots", {})
     accepted_red = [
         red_rows.get(f"red_pick{index}", {}).get("hero")
@@ -493,6 +508,8 @@ def recognize_nine_hero_snapshot(
         return {
             "accepted": False,
             "reason": "team_identity_assignment_rejected",
+            "slot_content_status": "not_certified",
+            "roster_assignment_wall_ms": round(assignment_wall_ms, 3),
             "blue_assignment": blue,
             "red_four_of_five_assignment": red,
             "engine_id": getattr(engine, "engine_id", None),
@@ -513,6 +530,8 @@ def recognize_nine_hero_snapshot(
         "red_four_of_five_assignment": red,
         "recognized_identities": identities,
         "identity_count": len(identities),
+        "slot_content_status": "all_nine_passed_existing_identity_gates",
+        "roster_assignment_wall_ms": round(assignment_wall_ms, 3),
         "r5": reconstruction["r5"],
         "batches": reconstruction["batches"],
         "commitment_verified": False,
@@ -698,6 +717,12 @@ def _save_candidate(
     return {
         "timestamp_sec": float(candidate["timestamp_sec"]),
         "profile_id": candidate["profile_id"],
+        "candidate_readiness": candidate.get(
+            "candidate_readiness", "provisional_pending_identity_and_content_checks"
+        ),
+        "slot_content_status": candidate.get(
+            "slot_content_status", "unknown_pending_identity_recognition"
+        ),
         "frame_path": str(original_path.resolve()),
         "frame_sha256": hashlib.sha256(original_path.read_bytes()).hexdigest(),
         "frame_shape": list(frame.shape),
@@ -719,6 +744,16 @@ def run_frame_manifest(frame_manifest: Path, output_dir: Path) -> tuple[int, dic
     payload = json.loads(frame_manifest.read_text(encoding="utf-8-sig"))
     if not isinstance(payload, dict) or payload.get("schema_version") != 1:
         raise ValueError("Frame manifest must use schema_version 1")
+    provenance = payload.get("source_provenance")
+    if (
+        not isinstance(provenance, dict)
+        or provenance.get("provenance_type") != "synthetic_test"
+        or provenance.get("scope") != "synthetic_only"
+    ):
+        raise ValueError(
+            "The public frame-manifest seam accepts synthetic_test/synthetic_only inputs only; "
+            "authorized media must use --scan-vod"
+        )
     profiles = payload.get("layout_profiles")
     if profiles is None and isinstance(payload.get("layout_profile"), dict):
         profile = dict(payload["layout_profile"])
@@ -730,22 +765,23 @@ def run_frame_manifest(frame_manifest: Path, output_dir: Path) -> tuple[int, dic
     candidate, metrics = select_snapshot_candidate(payload["observations"], profiles)
     report = {
         "schema_version": 1,
-        "mode": "nine_hero_snapshot_candidate_selection",
+        "mode": "synthetic_nine_hero_snapshot_candidate_selection",
         "game_id": payload.get("game_id"),
-        "source_provenance": payload.get("source_provenance", {}),
+        "source_provenance": provenance,
         "status": "needs_review",
+        "evidence_class": "synthetic_test_only",
         "candidate": None,
         "metrics": metrics,
         "rejection_reasons": sorted(metrics["rejection_counts"]),
         "limitations": [
-            "The frame manifest must come from the authorized capture/tracker path.",
+            "Synthetic CLI output is test evidence only and cannot establish authorized game results.",
             "Candidate selection does not itself verify hero identity, model acceptance, or player-lock semantics.",
             "Chronological batch output remains provisional until independently reviewed.",
         ],
     }
     if candidate is not None:
         report["candidate"] = _save_candidate(candidate, profiles, output_dir)
-        report["status"] = "candidate"
+        report["status"] = "synthetic_candidate_needs_review"
     output_dir.mkdir(parents=True, exist_ok=True)
     report_path = output_dir / "snapshot-report.json"
     if report_path.exists():

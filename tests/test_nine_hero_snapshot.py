@@ -11,8 +11,10 @@ import numpy as np
 import pytest
 
 from backend.scripts.extract_nine_hero_snapshots import _validate_manifest_vod_url
+from backend.scripts import extract_nine_hero_snapshots as snapshot_cli
 from backend.services.data.nine_hero_snapshot import (
     bind_reviewed_crop_geometry,
+    observation_from_tracker,
     reconstruct_seven_batches,
 )
 
@@ -20,6 +22,10 @@ from backend.services.data.nine_hero_snapshot import (
 REPO = Path(__file__).resolve().parents[1]
 SLOTS = [f"{team}_pick{i}" for team in ("blue", "red") for i in range(1, 6)]
 MAPPING = {slot: slot for slot in SLOTS}
+SYNTHETIC_PROVENANCE = {
+    "provenance_type": "synthetic_test",
+    "scope": "synthetic_only",
+}
 BOUNDS = {
     **{f"blue_pick{i}": [(i - 1) * 20, 10, 16, 24] for i in range(1, 6)},
     **{f"red_pick{i}": [100 + (5 - i) * 20, 10, 16, 24] for i in range(1, 6)},
@@ -41,6 +47,7 @@ def observation(ts: float, *, obstruction=(), r5_locked=False, locked=LOCKED):
         "locked_slots": locked,
         "visible_hero_slots": VISIBLE,
         "obstructed_slots": list(obstruction),
+        "slot_content_status": "synthetic_verified_unobstructed",
         "r5_locked": r5_locked,
         "r5_state_evidence": {
             "status": "verified_uncommitted",
@@ -108,6 +115,7 @@ def test_snapshot_cli_selects_stable_nine_pick_frame_and_extracts_raw_crops(tmp_
     manifest.write_text(json.dumps({
         "schema_version": 1,
         "game_id": "synthetic-game",
+        "source_provenance": SYNTHETIC_PROVENANCE,
         "layout_profile": {"profile_id": "test-layout", "slot_mapping": MAPPING,
                            "slot_bounds": BOUNDS},
         "observations": rows,
@@ -117,9 +125,14 @@ def test_snapshot_cli_selects_stable_nine_pick_frame_and_extracts_raw_crops(tmp_
 
     assert result.returncode == 0, result.stderr
     report = json.loads((tmp_path / "out" / "snapshot-report.json").read_text("utf-8"))
-    assert report["status"] == "candidate"
+    assert report["status"] == "synthetic_candidate_needs_review"
+    assert report["evidence_class"] == "synthetic_test_only"
     assert report["candidate"]["timestamp_sec"] == 10.5
     assert report["candidate"]["r5_committed"] is False
+    assert report["candidate"]["slot_content_status"] == "synthetic_verified_unobstructed"
+    assert report["candidate"]["candidate_readiness"] == (
+        "provisional_pending_identity_and_content_checks"
+    )
     crops = list((tmp_path / "out" / "crops").glob("*.png"))
     assert len(crops) == 9
     assert (tmp_path / "out" / "original-frame.png").is_file()
@@ -149,6 +162,7 @@ def test_snapshot_cli_abstains_for_invalid_state(tmp_path, changes, reason):
     manifest.write_text(json.dumps({
         "schema_version": 1,
         "game_id": "synthetic-game",
+        "source_provenance": SYNTHETIC_PROVENANCE,
         "layout_profile": {"profile_id": "test-layout", "slot_mapping": MAPPING,
                            "slot_bounds": BOUNDS},
         "observations": frames,
@@ -176,6 +190,7 @@ def test_snapshot_cli_abstains_when_r5_state_evidence_is_missing(tmp_path):
     manifest.write_text(json.dumps({
         "schema_version": 1,
         "game_id": "synthetic-game",
+        "source_provenance": SYNTHETIC_PROVENANCE,
         "layout_profile": {"profile_id": "test-layout", "slot_mapping": MAPPING,
                            "slot_bounds": BOUNDS},
         "observations": frames,
@@ -309,6 +324,7 @@ def test_snapshot_cli_does_not_count_repeated_timestamp_as_stability(tmp_path):
     manifest.write_text(json.dumps({
         "schema_version": 1,
         "game_id": "synthetic-game",
+        "source_provenance": SYNTHETIC_PROVENANCE,
         "layout_profile": {"profile_id": "test-layout", "slot_mapping": MAPPING,
                            "slot_bounds": BOUNDS},
         "observations": rows,
@@ -397,6 +413,7 @@ def test_snapshot_cli_skips_obstructed_candidate_and_selects_later_clear_pair(tm
     manifest.write_text(json.dumps({
         "schema_version": 1,
         "game_id": "synthetic-game",
+        "source_provenance": SYNTHETIC_PROVENANCE,
         "layout_profile": {"profile_id": "test-layout", "slot_mapping": MAPPING,
                            "slot_bounds": BOUNDS},
         "observations": rows,
@@ -423,6 +440,7 @@ def test_snapshot_cli_rejects_visible_r5_preview_as_uncommitted_evidence(tmp_pat
     manifest.write_text(json.dumps({
         "schema_version": 1,
         "game_id": "synthetic-game",
+        "source_provenance": SYNTHETIC_PROVENANCE,
         "layout_profile": {"profile_id": "test-layout", "slot_mapping": MAPPING,
                            "slot_bounds": BOUNDS},
         "observations": rows,
@@ -434,6 +452,79 @@ def test_snapshot_cli_rejects_visible_r5_preview_as_uncommitted_evidence(tmp_pat
     report = json.loads((tmp_path / "out" / "snapshot-report.json").read_text("utf-8"))
     assert report["status"] == "needs_review"
     assert "r5_commitment_state_unknown" in report["rejection_reasons"]
+
+
+def test_public_frame_manifest_requires_synthetic_only_provenance(tmp_path):
+    manifest = tmp_path / "frames.json"
+    manifest.write_text(json.dumps({
+        "schema_version": 1,
+        "game_id": "synthetic-game",
+        "layout_profile": {"profile_id": "test-layout", "slot_mapping": MAPPING,
+                           "slot_bounds": BOUNDS},
+        "observations": [],
+    }), encoding="utf-8")
+
+    result = run_cli(manifest, tmp_path / "out")
+
+    assert result.returncode != 0
+    assert "synthetic_test/synthetic_only" in result.stderr
+    assert not (tmp_path / "out" / "snapshot-report.json").exists()
+
+
+def test_tracker_adapter_does_not_claim_unknown_slot_content_is_unobstructed():
+    class Tracker:
+        layout_state = None
+        _active_geometry_layout = {"identity_crop_geometry_verified": True}
+        _active_slot_mapping = MAPPING
+        previous = {slot: object() for slot in LOCKED}
+        lock_event_crops = {}
+        swap_seen = False
+        lock_candidates = {
+            slot: {"first_crop": np.full((2, 2, 3), index, dtype=np.uint8)}
+            for index, slot in enumerate(LOCKED, start=1)
+        }
+
+        def verified_lock_events(self, timestamp_sec, _previous):
+            return [{
+                "slot": slot,
+                "timestamp_sec": 5.0,
+                "stable_through_sec": timestamp_sec - 0.5,
+                "placeholder_observed": True,
+                "final_slot_verified": True,
+                "final_artwork_persisted": True,
+            } for slot in LOCKED]
+
+        def identity_crops(self, _frame, *, timestamp_sec):
+            return {"source_bounds": BOUNDS}
+
+    result, _ = observation_from_tracker(
+        Tracker(), np.zeros((80, 220, 3), dtype=np.uint8), 20.0,
+        profile_id="test-layout",
+    )
+
+    assert result["obstructed_slots"] is None
+    assert result["slot_content_status"] == "unknown_pending_identity_recognition"
+
+
+def test_vod_scan_wrapper_cleans_intermediate_source_frames(tmp_path, monkeypatch):
+    args = type("Args", (), {"output_dir": tmp_path / "scan-output"})()
+    observed = {}
+
+    def fake_scan(_args, candidate_dir):
+        marker = candidate_dir / "candidate.png"
+        marker.write_bytes(b"temporary")
+        observed["directory"] = candidate_dir
+        observed["marker"] = marker
+        assert marker.is_file()
+        return 23
+
+    monkeypatch.setattr(snapshot_cli, "_run_authorized_vod_scan", fake_scan)
+
+    result = snapshot_cli.run_authorized_vod_scan(args)
+
+    assert result == 23
+    assert not observed["directory"].exists()
+    assert not list(args.output_dir.iterdir())
 
 
 def test_reconstruction_rejects_unknown_identity():

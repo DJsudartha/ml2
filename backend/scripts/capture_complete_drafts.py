@@ -175,20 +175,44 @@ def _gallery_source_provenance(gallery_dir, gallery_release):
     if not path.is_file():
         return gallery_release
     provenance = load_json(path)
+    version = provenance.get("version") if isinstance(provenance, dict) else None
     if (
         not isinstance(provenance, dict)
-        or provenance.get("version") != 1
+        or type(version) is not int
+        or version not in (1, 2)
         or provenance.get("pack_release_id") != gallery_release.get("release_id")
         or not provenance.get("source_release_id")
     ):
         raise ValueError("Gallery source provenance does not match its frozen image pack")
-    return {
+
+    metadata_release = None
+    if version == 2:
+        from backend.scripts.build_hero_vision_gallery_pack import (
+            validate_gallery_metadata_release,
+        )
+
+        metadata_release = validate_gallery_metadata_release(Path(gallery_dir))
+        if metadata_release.get("image_release_id") != gallery_release.get("release_id"):
+            raise ValueError("Gallery metadata release does not match its frozen image pack")
+
+    result = {
         **gallery_release,
         "source_release_id": provenance["source_release_id"],
         "artwork_type_counts": provenance.get("artwork_type_counts", {}),
         "broadcast_provenance_gaps": provenance.get("broadcast_provenance_gaps"),
         "source_provenance_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
     }
+    if metadata_release is not None:
+        result["metadata_release_id"] = metadata_release["metadata_release_id"]
+    return result
+
+
+def validate_capture_gallery_release(gallery_dir, gallery_manifest=None):
+    """Validate the frozen image release and supported source-provenance version."""
+    gallery_dir = Path(gallery_dir)
+    manifest = gallery_manifest or gallery_dir / "gallery_manifest.json"
+    gallery_release = validate_gallery_release(gallery_dir, manifest)
+    return _gallery_source_provenance(gallery_dir, gallery_release)
 
 
 def manual_layout_intervals(profile, *, manual_layout_id=None, manual_intervals=None):
@@ -590,7 +614,7 @@ def main():
             if args.gallery_manifest is None:
                 raise ValueError("Frozen gallery manifest is required for new YouTube capture")
             if args.probe_sec is None:
-                gallery_release = validate_gallery_release(
+                gallery_release = validate_capture_gallery_release(
                     args.gallery_dir, args.gallery_manifest
                 )
         except (KeyError, TypeError, ValueError) as exc:
@@ -600,10 +624,9 @@ def main():
             if args.gallery_manifest is None:
                 raise ValueError("Frozen gallery manifest is required for Hero Vision capture")
             if gallery_release is None:
-                gallery_release = validate_gallery_release(
+                gallery_release = validate_capture_gallery_release(
                     args.gallery_dir, args.gallery_manifest
                 )
-            gallery_release = _gallery_source_provenance(args.gallery_dir, gallery_release)
         except (OSError, KeyError, TypeError, ValueError) as exc:
             parser.error(str(exc))
     import cv2

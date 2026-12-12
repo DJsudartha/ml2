@@ -126,6 +126,14 @@ def test_metadata_release_resolves_hirara_without_mutating_image_release(tmp_pat
     release = validate_gallery_metadata_release(tmp_path / "new")
     assert release["metadata_release_id"] == result["metadata_release_id"]
     assert result["image_release_id"] == provenance["pack_release_id"]
+    from backend.scripts.capture_complete_drafts import validate_capture_gallery_release
+
+    capture_release = validate_capture_gallery_release(
+        tmp_path / "new", tmp_path / "new" / "gallery_manifest.json"
+    )
+    assert capture_release["release_id"] == result["image_release_id"]
+    assert capture_release["source_release_id"] == provenance["source_release_id"]
+    assert capture_release["metadata_release_id"] == result["metadata_release_id"]
     assert provenance_path.read_bytes() == old_bytes
     corrected = json.loads((tmp_path / "new/source_provenance.json").read_text())
     assert corrected["assets"][0]["canonical_hero_id"] == 133
@@ -144,6 +152,10 @@ def test_metadata_release_resolves_hirara_without_mutating_image_release(tmp_pat
     (tmp_path / "new/source_provenance.json").write_text(json.dumps(corrected))
     with pytest.raises(ValueError, match="metadata changed"):
         validate_gallery_metadata_release(tmp_path / "new")
+    with pytest.raises(ValueError, match="metadata changed"):
+        validate_capture_gallery_release(
+            tmp_path / "new", tmp_path / "new" / "gallery_manifest.json"
+        )
 
 
 def test_pack_reports_new_heroes_without_canonical_mappings(tmp_path):

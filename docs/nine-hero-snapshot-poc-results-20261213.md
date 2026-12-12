@@ -4,7 +4,7 @@ Status: one owner-confirmed PH reconstruction; ID and MY remain unverified. Cont
 
 ## Baseline and safeguards
 
-The POC branch is codex/nine-hero-snapshot-poc, isolated from the adaptive-layout worktree and based on PR #126 commit 17a10fd471a93f1e27da27560e4f2069466abecb. PR #126 remains open and unmerged. Its latest pull-request workflow run, 48930107431, completed successfully. No merge was performed.
+The POC branch is feat/nine-hero-snapshot-poc, isolated from the adaptive-layout worktree and based on PR #126 commit 17a10fd471a93f1e27da27560e4f2069466abecb. PR #126 remains open and unmerged. Its latest pull-request workflow run, 48930107431, completed successfully. No merge was performed.
 
 The POC adds a bounded snapshot selector, reuse of the existing capture tracker and registered profiles, source-resolution crops, the current recognition-engine interface, roster-constrained identity checks, R5 set difference, seven-batch reconstruction, and a report-writing CLI. It does not change production capture behavior. Tests use the user-approved public CLI and reconstruction seams with synthetic frames and scores.
 
@@ -69,7 +69,7 @@ The earlier R02-M001 403 remains respected. Two games have unresolved source lin
 
 Game: MPLMYS18W8_0004 G1, AC Esports vs Team Rey, existing authorized local samples at 14106.566667s and 14113.233333s, 6.666666s apart. The latter 1280×720 frame shows nine portrait artworks and an R5 player portrait with a PICKING overlay. The same nine hero artworks persist in both saved frames. The unchanged owner-reviewed profile mpl_my_s18_dev_v2 and owner-confirmed Blue-left-to-right/Red-right-to-left mapping were used for crop placement.
 
-Manual transcription from visible artwork/name labels is Blue Freya, Kalea, Suyou, Kimmy, Paquito; Red Esmeralda, Nolan, Zetian, Gatotkaca. Chou is only a roster-set-difference proposal. It is not accepted as verified R5 because this turn has no independent final-roster attestation and no Hero Vision result. The UI and two saved frames are consistent with an active R5 selection, but the tracker did not verify nine distinct prior lock events. Therefore this is not a strict eligible snapshot and the proposed seven batches are not an accepted reconstruction.
+The earlier snapshot-review JSON lists a manual proposal of Blue Freya, Kalea, Suyou, Kimmy, Paquito and Red Esmeralda, Nolan, Zetian, Gatotkaca, with Chou as a roster-set-difference proposal. This is not model output. Inspection of the retained frame shows the labels under the cells are player tags, not hero-name labels; the listed identities, especially Blue B4, remain unverified manual hypotheses and must not be counted as accepted recognition. The final roster has not been independently attested for this use. The UI and two saved frames are consistent with an active R5 selection, but the tracker did not verify nine distinct prior lock events. Therefore this is not a strict eligible snapshot and no seven-batch result is accepted for MY. The historical JSON wording that calls the labels hero names is not relied on.
 
 The current workspace lacks the pinned Hero Vision files hero_student.onnx, hero_student_db.npz, and hero_student_labels.json. No model inference was run on these crops. No VOD request was made; 8nwbWWiMqjM remains blocked after HTTP 403.
 

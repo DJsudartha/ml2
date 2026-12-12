@@ -1,0 +1,112 @@
+# Nine-hero snapshot POC results — 2026-12-13
+
+Status: one owner-confirmed PH reconstruction; ID and MY remain unverified. Continue bounded development only. Do not expand the 30-game cohort.
+
+## Baseline and safeguards
+
+The POC branch is codex/nine-hero-snapshot-poc, isolated from the adaptive-layout worktree and based on PR #126 commit 17a10fd471a93f1e27da27560e4f2069466abecb. PR #126 remains open and unmerged. Its latest pull-request workflow run, 48930107431, completed successfully. No merge was performed.
+
+The POC adds a bounded snapshot selector, reuse of the existing capture tracker and registered profiles, source-resolution crops, the current recognition-engine interface, roster-constrained identity checks, R5 set difference, seven-batch reconstruction, and a report-writing CLI. It does not change production capture behavior. Tests use the user-approved public CLI and reconstruction seams with synthetic frames and scores.
+
+T2/T3 remain disabled. The cohort was not expanded. No protected evaluation, model training, V2 activation, threshold changes, gallery changes, or new VOD access attempts occurred. The MY video ID 8nwbWWiMqjM remains on the no-retry HTTP 403 list.
+
+## Regional results
+
+### MPL Philippines — owner-confirmed development result
+
+Game: MPLPHS18W8_0004 G1, TNC Pro Team vs Team Falcons PH, VOD 6CCi0RTJRzo. The historical bounded crop review used frames at 405.0046s and 410.0096s. The pinned Hero Vision expanded gallery diagnostic at 405.0046s accepted nine visible identities against the official final team compositions and rejected the R5 player-photo crop as hero_vision_empty_or_unknown_class. R5 Alice was derived from the remaining TNC roster member.
+
+The owner reviewed the reconstructed order on 2026-12-13 and confirmed it as accurate. Record this as owner-confirmed batch accuracy, not automatically verified chronology or an independent blinded evaluation. The historical inference was not rerun in this continuation. Its score record is: Atlas 0.963; Eudora 0.9985; Paquito 0.9925; Khufra 0.9933; Harley 0.9962; Aulus 0.997697; Valentina 0.993799; Carmilla 0.99732; Lukas 0.998446. The R5 player photo was rejected. Historical red-side team margin was 0.039798; no gate was changed.
+
+| Batch | Owner-confirmed picks |
+| --- | --- |
+| 1 | Atlas |
+| 2 | Aulus, Valentina |
+| 3 | Eudora, Paquito |
+| 4 | Carmilla |
+| 5 | Lukas |
+| 6 | Khufra, Harley |
+| 7 | Alice |
+
+The paired batches are unordered internally. The official final-composition page provides roster membership, not chronological labels. The owner’s confirmation supplies the development chronology label for this game. This does not show the automated lock-event tracker independently verified all nine commitments.
+
+The historical model pass took 1,345.616 ms for one frame (439.113 ms preprocessing, 843.237 ms inference, 29 forward calls, 10 reference-cache hits, 0 query-cache hits). Full-game runtime and frame decoding cost were not measured. The original full frame was deleted under the earlier retention record; crop and model-input sheets remain. Reviewer independence outside the 150-crop benchmark is unknown.
+
+Review files:
+- Crop contact sheet: private/nine-hero-snapshot-poc-20261212-v1/ph-w8-0004-g1-crop-evidence-v1/ph-w8-0004-g1-crops-contact.jpg
+- Recognition results and scores: private/nine-hero-snapshot-poc-20261212-v1/ph-w8-0004-g1-crop-evidence-v1/recognition-v1/ph-405-recognition-review.jpg
+- Raw model inputs: private/nine-hero-snapshot-poc-20261212-v1/ph-w8-0004-g1-crop-evidence-v1/recognition-v1/ph-405-raw-model-inputs.jpg
+- Machine-readable prior report: private/nine-hero-snapshot-poc-20261212-v1/nine-hero-snapshot-poc-report-v1.json
+
+The full-frame hashes and deletion are recorded in private/nine-hero-snapshot-poc-20261212-v1/full-frame-retention-v1.json. No original full-frame screenshot is currently retained for display.
+
+### MPL Indonesia — no eligible snapshot found in bounded evidence
+
+Four source-matched, supported-roster games were inspected in bounded 60–480s windows using previously authorized development sources: R01-M002 G1 (vzZZ7w5JkIc), R02-M003 G1 (byJ-SMIAPQU), R03-M001 G1 (DBSsEQuMVro), and R04-M001 G1 (crq0r1vEtPg). Each ended with zero eligible snapshot candidates. Maximum observed valid lock-event counts were 2, 2, 2, and 4 respectively; none supplied the nine required distinct lock events together with verified-uncommitted R5 evidence.
+
+R03-M001 G1 was automatically processed at 2 fps over the 420-second bounded window: 840 frames decoded, zero eligible candidates. Recorded scan time was 50.139s: 21.550s decoder wait, 28.067s layout detection, and 0.226s candidate analysis. Peak RSS was 81.6 MB for the process and 156.4 MB for the process tree. The other three scan runtime totals are unavailable in the retained summary and are not estimated.
+
+The saved 352s R03 review shows only seven hero portraits, player-photo replacements in Blue B4/B5, and an R5 logo placeholder. It is not a valid nine-hero frame. The original completed-draft calibration was not changed.
+
+Existing ID cohort inventory (per-game authorization coverage was verified in the 2026-12-12 audit; current labels remain development-only):
+
+| Game | Video | Saved diagnostic coverage | Current evidence / blocker |
+| --- | --- | --- | --- |
+| R01-M001 G1 | DVwnJlLAVYQ | 15 frames, 60.010–286.353s | Six artwork cells/four logos; incomplete; source lineage unresolved |
+| R01-M002 G1 | vzZZ7w5JkIc | 15 frames, 60.010–280.764s; bounded scan to 480s | Analysis/presenter content; zero eligible snapshot |
+| R02-M001 G1 | m2ArfPQQa9Q | 17 frames, 60.010–285.352s | Prior HTTP 403; no retry |
+| R02-M002 G1 | 4ahAkF7nJi8 | None | No retained stage window; unsupported Hirara in roster |
+| R02-M003 G1 | byJ-SMIAPQU | None; bounded scan to 480s | Zero eligible snapshot |
+| R03-M001 G1 | DBSsEQuMVro | None; bounded scan to 480s | Zero eligible snapshot; 840-frame scan above |
+| R03-M002 G1 | exGcQ1kgjPw | None | No retained stage window; unsupported Hirara in roster |
+| R04-M001 G1 | crq0r1vEtPg | None; bounded scan to 480s | Zero eligible snapshot |
+| R01-M001 G4 | K_mbhYDC85I | None | No late-stage evidence; source lineage unresolved |
+| R03-M001 G4 | SVad0ErQeGI | None | No supported exact roster/VOD join for this pilot |
+
+The earlier R02-M001 403 remains respected. Two games have unresolved source lineage, and games with unsupported Hirara were not used to force identity assignment.
+
+### MPL Malaysia — visual candidate only; recognition and commitment not verified
+
+Game: MPLMYS18W8_0004 G1, AC Esports vs Team Rey, existing authorized local samples at 14106.566667s and 14113.233333s, 6.666666s apart. The latter 1280×720 frame shows nine portrait artworks and an R5 player portrait with a PICKING overlay. The same nine hero artworks persist in both saved frames. The unchanged owner-reviewed profile mpl_my_s18_dev_v2 and owner-confirmed Blue-left-to-right/Red-right-to-left mapping were used for crop placement.
+
+Manual transcription from visible artwork/name labels is Blue Freya, Kalea, Suyou, Kimmy, Paquito; Red Esmeralda, Nolan, Zetian, Gatotkaca. Chou is only a roster-set-difference proposal. It is not accepted as verified R5 because this turn has no independent final-roster attestation and no Hero Vision result. The UI and two saved frames are consistent with an active R5 selection, but the tracker did not verify nine distinct prior lock events. Therefore this is not a strict eligible snapshot and the proposed seven batches are not an accepted reconstruction.
+
+The current workspace lacks the pinned Hero Vision files hero_student.onnx, hero_student_db.npz, and hero_student_labels.json. No model inference was run on these crops. No VOD request was made; 8nwbWWiMqjM remains blocked after HTTP 403.
+
+Review files:
+- Original 1280×720 frames: C:/Users/djsud/OneDrive/Documents/GitHub/mlbb-draft-website/private/t2_t3_reset_epoch_20261204/pipeline-diagnostics-10-games-v1/diagnostics/my/MPLMYS18W8_0004.json_series1_game1_1_3b8718e1e40155fd/t_14106.566667000/original.png and C:/Users/djsud/OneDrive/Documents/GitHub/mlbb-draft-website/private/t2_t3_reset_epoch_20261204/pipeline-diagnostics-10-games-v1/diagnostics/my/MPLMYS18W8_0004.json_series1_game1_1_3b8718e1e40155fd/t_14113.233333000/original.png
+- Annotated later frame: C:/Users/djsud/.codex/worktrees/ml2-adaptive-layout-recognition/mlbb-draft-website/private/adaptive-layout-recognition-development/nine-hero-snapshot-poc-20261213-v4/my-w8-0004-g1-t14113.233-saved-review/frame_14113.233_annotated.jpg
+- Two-frame comparison: same directory, two_frame_pre_r5_stability.jpg
+- Ten-slot source-resolution crop sheet: same directory, ten_slot_crop_sheet.jpg
+- Crop/identity/mapping provenance and limitations: same directory, snapshot-review.json
+
+All generated MY review images are below 300 KB; original saved frames are preserved separately.
+
+Existing MY cohort inventory:
+
+| Game | Video | Saved diagnostic coverage | Current evidence / blocker |
+| --- | --- | --- | --- |
+| W8_0007 G1 | xz9CL6vGkUo | None | Exact segment verification missing; source blocked by prior 403 |
+| W8_0007 G2 | xz9CL6vGkUo | None | Exact segment verification missing; source blocked by prior 403 |
+| W8_0006 G1 | xz9CL6vGkUo | 25 frames, 1917–2254.400s | Late-window bounded request previously returned 403; no retry |
+| W8_0006 G2 | xz9CL6vGkUo | None | Exact segment verification missing; source blocked by prior 403 |
+| W8_0005 G1 | 8nwbWWiMqjM | 25 frames, 24838–25161.167s | Candidate interval around 25138.7–25141.2s is obscured/ambiguous; source blocked by prior 403 |
+| W8_0005 G2 | 8nwbWWiMqjM | None | Exact segment verification missing; source blocked by prior 403 |
+| W8_0004 G1 | 8nwbWWiMqjM | 24 frames, 13864–14113.233s | Two-frame visual candidate above; commitment and model identity unverified |
+| W8_0004 G2 | 8nwbWWiMqjM | None | Exact segment verification missing; source blocked by prior 403 |
+| W8_0003 G1 | 8nwbWWiMqjM | 23 frames, 1980–2451.717s | Nine-artwork/player-photo pattern only; commitment not established |
+| W8_0003 G2 | 8nwbWWiMqjM | None | Exact segment verification missing; source blocked by prior 403 |
+
+The 2026-12-12 cohort audit found exact MY segment association for G1 only in W8_0003 through W8_0006; six other MY game segments lack exact segment verification. Both MY VOD IDs are already on the no-retry list. The audit report has the complete 30-game metadata, hashes, and bounded 403 receipts at C:/Users/djsud/.codex/worktrees/ml2-nine-hero-validation/mlbb-draft-website/docs/nine-hero-snapshot-feasibility.md.
+
+## Prototype, tests, and remaining limits
+
+Focused implementation lives in backend/services/data/nine_hero_snapshot.py and backend/scripts/extract_nine_hero_snapshots.py. The public CLI requires exact manifest/game/source binding, media-rights coverage, a bounded non-full-game window, a registered/manual layout, and pinned gallery/model files before inference. Eligibility preserves unknown states and requires nine distinct lock events, stable unobstructed portraits, verified uncommitted R5 evidence, valid slot mapping, and pre-swap confirmation.
+
+The user-approved seam tests exercise the CLI with temporary manifests and synthetic decoded frames, and reconstruction with synthetic identities, profile mapping, and final-roster inputs. Focused result: 19 passed; Ruff passed for the three changed Python files; git diff whitespace check passed. Full backend/frontend suites were not run. Standards and Spec reviews are pending.
+
+The prototype does not yet establish 3/3 eligible snapshots or integrate automatic recognition for ID/MY. Existing Hero Vision thresholds, OOD rejection, roster assignment, profile coordinates, exposure metadata, and protected evaluation boundaries remain unchanged. Keep the 30-game expansion paused until stage-reviewed ID/MY evidence and the missing pinned model artifacts are available.
+
+## Decision
+
+Conditional GO for further bounded development from the owner-confirmed PH result. NO-GO for cohort expansion or readiness claims. Next required evidence: restore the pinned model artifacts through the governed local path; provide or identify already-saved, authorized ID late-draft frames; independently review MY commitment/R5 state and final roster provenance; then rerun only the targeted development cases. Keep all three regional outcomes distinct.

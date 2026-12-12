@@ -759,3 +759,9 @@ This development phase is closed pending PR review. Seven-batch extraction and t
 - [#123 — Measure MPL ID portrait-cell geometry across draft stages](https://github.com/DJsudartha/ml2/issues/123) (blocked pending stage-verified authorized frames)
 - [#124 — Validate Hero Vision across bounded MPL ID, PH, and MY development crops](https://github.com/DJsudartha/ml2/issues/124)
 - [#125 — Validate full-game team assignment and seven-batch chronology](https://github.com/DJsudartha/ml2/issues/125) (blocked by #120 and #124)
+
+## Nine-hero snapshot development checkpoint — 2026-12-13
+
+The owner-confirmed MPL PH W8_0004 G1 result establishes that the seven-batch proposal for that reviewed game is accurate. This is owner-reviewed development evidence; it does not mean the tracker independently verified commitments or that a three-region proof of concept passed.
+
+The bounded prototype is implemented on an isolated branch based on PR #126. Nineteen focused tests and scoped Ruff pass. Four bounded ID source-matched game scans have no eligible nine-lock/pre-R5 candidate. MY W8_0004 G1 has a useful saved-frame candidate with nine visible artworks and an R5 PICKING card, but commitment, R5 state, model identity, and independent roster provenance remain unresolved. Current pinned Hero Vision artifacts are absent locally. Keep the expansion NO-GO; retain the original layouts, thresholds, roster and OOD safeguards, no-retry 403 boundaries, and disabled T2/T3 gates. Detailed inventory, results, and artifact paths are in [the POC results report](nine-hero-snapshot-poc-results-20261213.md).

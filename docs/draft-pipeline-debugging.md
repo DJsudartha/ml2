@@ -444,3 +444,11 @@ This phase is closed for development pending PR review. Complete seven-batch ext
 - [#123 — Measure MPL ID portrait-cell geometry across draft stages](https://github.com/DJsudartha/ml2/issues/123) (blocked pending stage-verified authorized frames)
 - [#124 — Validate Hero Vision across bounded MPL ID, PH, and MY development crops](https://github.com/DJsudartha/ml2/issues/124)
 - [#125 — Validate full-game team assignment and seven-batch chronology](https://github.com/DJsudartha/ml2/issues/125) (blocked by #120 and #124)
+
+## Nine-hero snapshot POC continuation — 2026-12-13
+
+The owner reviewed MPL PH W8_0004 G1 and confirms all seven reconstructed batches accurate: Atlas; {Aulus, Valentina}; {Eudora, Paquito}; Carmilla; Lukas; {Khufra, Harley}; Alice. Record this as owner-confirmed development chronology, not automatic lock-event verification. The historical pinned Hero Vision one-frame result remains 9/9 visible identity agreements at 405.0046s, with the R5 player photo rejected; its original full frame was deleted under the recorded retention disposition. Crop and recognition sheets remain available.
+
+The new bounded snapshot prototype and synthetic public-seam regressions are in the isolated nine-hero worktree. Focused tests: 19 passed; scoped Ruff passed. ID bounded scans across four source-matched games yielded no eligible candidate; R03-M001 G1 decoded 840 frames from a 420-second window and had zero eligible candidates. MY W8_0004 G1 has two preserved source frames 6.667s apart with nine visible portraits and an R5 PICKING player card. This is a visual candidate only: no tracker-confirmed nine lock events, no current Hero Vision inference, and no independent final-roster attestation. The pinned model files are absent locally.
+
+No extra VOD access was attempted, including the MY HTTP 403 sources. T2/T3, model, thresholds, and cohort boundaries are unchanged. See [the 2026-12-13 POC results](nine-hero-snapshot-poc-results-20261213.md), the retained [PH review sheets](../private/nine-hero-snapshot-poc-20261212-v1/ph-w8-0004-g1-crop-evidence-v1/recognition-v1/ph-405-recognition-review.jpg), and the [MY saved-frame review](../private/adaptive-layout-recognition-development/nine-hero-snapshot-poc-20261213-v4/my-w8-0004-g1-t14113.233-saved-review/snapshot-review.json).

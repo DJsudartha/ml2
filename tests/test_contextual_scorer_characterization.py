@@ -2,39 +2,44 @@
 
 Scope (issue #138, parent #137): test-only. These tests record what
 ``backend.services.modeling.contextual_mvp.recommend_picks`` / ``recommend_bans`` and the
-four ``/draft/*`` routes do today, so later import, constant and forwarding refactors can be
-judged against independent expectations. They do NOT validate model quality, and they say
-nothing about the committed serving artifact: every test below runs against a small synthetic
-snapshot injected through the module's ``load_snapshot`` seam, and the real artifact path is
-pointed at a file that does not exist so an accidental read fails loudly.
+``/draft/*`` routes do today, so later import, constant and forwarding refactors can be judged
+against independent expectations. They do NOT validate model quality and say nothing about the
+committed serving artifact: every test runs against a small synthetic snapshot injected through
+the module's ``load_snapshot`` seam. A guard in the autouse fixture makes any read of the real
+artifact file fail, and none of these tests touches the golden file or ``backend/data``.
 
-Existing coverage inventory (tests/test_contextual_mvp.py, tests/test_draft_api.py), which this
-file extends rather than repeats:
-  * seven real-artifact golden pick batches, partial-pair filtering for three batches, one
-    permuted completed pair, future bans at R3 / missing bans at R4, strict-turn rejection,
-    catalog fallback, disabled-hero exclusion, four 422 shapes on one route, four unmocked
-    routes, phase/team ban scores, the 20-action walk, artifact/export integrity guards,
-    and mocked route forwarding.
-Missing matrix added here (synthetic only):
-  * worked, hand-derived scores, ranks, components and tie order        -> Alpha..Foxtrot cases
-  * non-strict bans and non-strict picks (other side, missing/partial bans)
-  * which pick is treated as the open pair member; unordered completed pairs
-  * all ten pick counts and all ten ban counts: team, order, turn, phase, batch metadata
-  * oversized lists, duplicate / unknown / disabled / pool-override heroes, both sides
+How this extends the existing suites (tests/test_contextual_mvp.py, tests/test_draft_api.py):
+those pin the real artifact's seven batches, strict-turn rejection and mocked route forwarding.
+This file adds the missing synthetic matrix:
+  * worked scores, ranks, components and tie order (hand-derived exact fractions)
+  * non-strict bans and non-strict picks, including open pairs and the other side
+  * unordered completed pairs and which listed pick counts as the open pair member
+  * team, order, turn, phase and batch metadata for all ten pick and all ten ban counts
+  * oversized lists, duplicate / unknown / disabled / pool-override heroes, both actions
   * terminal states, top_k and rerank_pool_size boundaries
-  * response key sets and value types, exact reason / evidence strings, input immutability
-  * the same rejections and a success shape through the real FastAPI routes
+  * response key sets, value types, fixed strings and input immutability
+  * the same rejections, and a success shape, through the real FastAPI routes
 
-Expected numbers are exact fractions worked from the documented mixture (docs/
-backend-recommendation-mvp.md) on the synthetic statistics below; they are not read back from
-the implementation. Behavior that looks questionable is pinned as *current* behavior and named
-as such; it is reported, not repaired here.
+Seam: the autouse fixture patches ``contextual_mvp.load_snapshot`` and clears
+``hero_pool``'s cache. A refactor that moves the loader must update this fixture in the same
+change. The synthetic protocol weights and ``games=17`` are chosen for hand arithmetic, so these
+tests cannot detect a change to the frozen weights or to the ``/ 17`` literal; the committed
+real-artifact tests are what guard those.
+
+Independence: the worked fractions come from the documented mixture
+(docs/backend-recommendation-mvp.md) applied to the synthetic statistics, not from the code.
+Tests that compare two calls to each other (permutations, route versus scorer, repeat calls)
+are relative checks and are named accordingly. Behavior that looks questionable is pinned as
+*current* behavior and flagged in the test name; it is reported, not repaired here.
+Hero names carry a "Syn " prefix so none can be mistaken for a real catalog hero.
 """
 from __future__ import annotations
 
+from collections import namedtuple
 from copy import deepcopy
 from fractions import Fraction as F
 import json
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 import pytest
@@ -45,10 +50,10 @@ from backend.services.modeling import contextual_mvp as mvp
 CLIENT = TestClient(app)
 
 POOL = (
-    "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel", "India",
-    "Juliet", "Kilo", "Lima", "Mike", "November", "Oscar", "Papa", "Quebec", "Romeo",
-    "Sierra", "Tango", "Uniform", "Victor",
-)  # 22 heroes; Alpha..Foxtrot have synthetic observed statistics, the rest are fallback.
+    "Syn Alpha", "Syn Bravo", "Syn Charlie", "Syn Delta", "Syn Echo", "Syn Foxtrot", "Syn Golf", "Syn Hotel", "Syn India",
+    "Syn Juliet", "Syn Kilo", "Syn Lima", "Syn Mike", "Syn November", "Syn Oscar", "Syn Papa", "Syn Quebec", "Syn Romeo",
+    "Syn Sierra", "Syn Tango", "Syn Uniform", "Syn Victor",
+)  # 22 heroes; Syn Alpha..Syn Foxtrot have synthetic observed statistics, the rest are fallback.
 
 
 def _snapshot():
@@ -66,15 +71,15 @@ def _snapshot():
             "weights": {"global": 0.5, "batch": 0.25, "side": 0.125, "ally": 0.0625, "enemy": 0.0625},
         },
         "statistics": {
-            "global": {"Alpha": 4, "Bravo": 2, "Charlie": 1, "Delta": 1, "Echo": 2, "Foxtrot": 0},
-            "batch": {"B1": {"Alpha": 2, "Bravo": 1}, "B2,B3": {"Charlie": 3}},
-            "side": {"blue": {"Alpha": 3, "Charlie": 1}, "red": {"Bravo": 2, "Delta": 1}},
-            "ally": {"Alpha": {"Bravo": 2}, "Bravo": {"Alpha": 1, "Delta": 1}},
-            "enemy": {"Charlie": {"Alpha": 1}, "Delta": {"Delta": 2}},
+            "global": {"Syn Alpha": 4, "Syn Bravo": 2, "Syn Charlie": 1, "Syn Delta": 1, "Syn Echo": 2, "Syn Foxtrot": 0},
+            "batch": {"B1": {"Syn Alpha": 2, "Syn Bravo": 1}, "B2,B3": {"Syn Charlie": 3}},
+            "side": {"blue": {"Syn Alpha": 3, "Syn Charlie": 1}, "red": {"Syn Bravo": 2, "Syn Delta": 1}},
+            "ally": {"Syn Alpha": {"Syn Bravo": 2}, "Syn Bravo": {"Syn Alpha": 1, "Syn Delta": 1}},
+            "enemy": {"Syn Charlie": {"Syn Alpha": 1}, "Syn Delta": {"Syn Delta": 2}},
         },
         "ban_phase_counts": {
-            "1": {"blue": {"Alpha": 3, "Bravo": 1, "Echo": 0}, "red": {"Bravo": 2, "Charlie": 2}},
-            "2": {"blue": {"Delta": 4}, "red": {}},
+            "1": {"blue": {"Syn Alpha": 3, "Syn Bravo": 1, "Syn Echo": 0}, "red": {"Syn Bravo": 2, "Syn Charlie": 2}},
+            "2": {"blue": {"Syn Delta": 4}, "red": {}},
         },
     }
 
@@ -82,21 +87,32 @@ def _snapshot():
 @pytest.fixture(autouse=True)
 def synthetic_serving_state(monkeypatch, tmp_path):
     snapshot = _snapshot()
-    monkeypatch.setattr(mvp, "ARTIFACT", tmp_path / "real-artifact-must-not-be-read.json")
+    real_artifact = mvp.ARTIFACT
+    originals = {name: getattr(Path, name) for name in ("read_bytes", "read_text")}
+
+    def guarded(name):
+        def read(self, *args, **kwargs):
+            if self == real_artifact:
+                raise AssertionError("characterization tests must never read the real serving artifact")
+            return originals[name](self, *args, **kwargs)
+        return read
+
+    for name in originals:
+        monkeypatch.setattr(Path, name, guarded(name))
     monkeypatch.setattr(mvp, "load_snapshot", lambda: snapshot)
     monkeypatch.delenv("ML2_SIMULATOR_HERO_POOL", raising=False)
     monkeypatch.delenv("ML2_DISABLED_HEROES", raising=False)
     mvp.hero_pool.cache_clear()
-    yield snapshot
+    yield
     mvp.hero_pool.cache_clear()
 
 
 # Hand-written chronology (independent of the module's sequence constants).
-PICKS = ("Golf", "Hotel", "India", "Juliet", "Kilo", "Lima", "Mike", "November", "Oscar", "Papa")
+PICKS = ("Syn Golf", "Syn Hotel", "Syn India", "Syn Juliet", "Syn Kilo", "Syn Lima", "Syn Mike", "Syn November", "Syn Oscar", "Syn Papa")
 PICK_SIDES = ("blue", "red", "red", "blue", "blue", "red", "red", "blue", "blue", "red")
-BANS = ("Quebec", "Romeo", "Sierra", "Tango", "Uniform", "Victor", "Alpha", "Charlie", "Delta", "Echo")
+BANS = ("Syn Quebec", "Syn Romeo", "Syn Sierra", "Syn Tango", "Syn Uniform", "Syn Victor", "Syn Alpha", "Syn Charlie", "Syn Delta", "Syn Echo")
 BAN_SIDES = ("blue", "red", "blue", "red", "blue", "red", "red", "blue", "red", "blue")
-W_BANS = {"blue_bans": ["Quebec", "Sierra", "Uniform"], "red_bans": ["Romeo", "Tango", "Victor"]}
+W_BANS = {"blue_bans": ["Syn Quebec", "Syn Sierra", "Syn Uniform"], "red_bans": ["Syn Romeo", "Syn Tango", "Syn Victor"]}
 
 
 def _split(items, sides):
@@ -130,6 +146,12 @@ def scores(result):
     return {r["hero"]: r["score"] for r in result["recommendations"]}
 
 
+def assert_scores(result, worked):
+    actual = scores(result)
+    for hero, expected in worked.items():
+        assert actual[hero] == close(expected), hero
+
+
 def rejected(call, **kwargs):
     with pytest.raises(ValueError) as caught:
         call(**kwargs)
@@ -137,7 +159,7 @@ def rejected(call, **kwargs):
 
 
 @pytest.fixture(params=[mvp.recommend_picks, mvp.recommend_bans], ids=["picks", "bans"])
-def either(request):
+def action(request):
     return request.param
 
 
@@ -145,22 +167,22 @@ def either(request):
 
 def test_first_blue_pick_matches_worked_scores_ranks_and_components():
     result = mvp.recommend_picks(team="blue", **pick_state(0), top_k=9)
-    assert heroes(result) == ["Alpha", "Bravo", "Echo", "Charlie", "Delta", "Foxtrot",
-                              "Golf", "Hotel", "India"]
-    worked = {"Alpha": F(193, 480), "Bravo": F(31, 160), "Echo": F(23, 160),
-              "Charlie": F(7, 60), "Delta": F(23, 240), "Foxtrot": F(23, 480)}
+    assert heroes(result) == ["Syn Alpha", "Syn Bravo", "Syn Echo", "Syn Charlie", "Syn Delta", "Syn Foxtrot",
+                              "Syn Golf", "Syn Hotel", "Syn India"]
+    worked = {"Syn Alpha": F(193, 480), "Syn Bravo": F(31, 160), "Syn Echo": F(23, 160),
+              "Syn Charlie": F(7, 60), "Syn Delta": F(23, 240), "Syn Foxtrot": F(23, 480)}
     by_hero = {r["hero"]: r for r in result["recommendations"]}
     for hero, expected in worked.items():
         assert by_hero[hero]["score"] == close(expected)
         assert by_hero[hero]["score_components"]["prior_score"] == by_hero[hero]["score"]
         assert by_hero[hero]["evidence_source"] == "finalized_development_statistics"
-    alpha = by_hero["Alpha"]["score_components"]
+    alpha = by_hero["Syn Alpha"]["score_components"]
     assert (alpha["global"], alpha["batch"], alpha["side"], alpha["ally"], alpha["enemy"]) == (
         close(F(5, 16)), close(F(21, 40)), close(F(29, 48)), close(F(5, 16)), close(F(5, 16)))
-    foxtrot = by_hero["Foxtrot"]["score_components"]  # pseudocount keeps a zero-count hero > 0
+    foxtrot = by_hero["Syn Foxtrot"]["score_components"]  # pseudocount keeps a zero-count hero > 0
     assert (foxtrot["global"], foxtrot["batch"], foxtrot["side"]) == (
         close(F(1, 16)), close(F(1, 40)), close(F(1, 48)))
-    for hero in ("Golf", "Hotel", "India"):  # fallback: score exactly zero, alphabetical
+    for hero in ("Syn Golf", "Syn Hotel", "Syn India"):  # fallback: score exactly zero, alphabetical
         assert by_hero[hero]["score"] == 0.0
         assert by_hero[hero]["evidence_source"] == "catalog_fallback"
     assert [r["rank"] for r in result["recommendations"]] == list(range(1, 10))
@@ -169,43 +191,40 @@ def test_first_blue_pick_matches_worked_scores_ranks_and_components():
 
 def test_non_strict_preview_for_other_side_scores_with_requested_side_statistics():
     result = mvp.recommend_picks(team="red", strict_turn=False, **pick_state(0), top_k=6)
-    assert heroes(result) == ["Alpha", "Bravo", "Echo", "Delta", "Charlie", "Foxtrot"]
-    for hero, expected in {"Alpha": F(219, 640), "Bravo": F(157, 640), "Echo": F(93, 640),
-                           "Delta": F(39, 320), "Charlie": F(31, 320), "Foxtrot": F(31, 640)}.items():
-        assert scores(result)[hero] == close(expected)
+    assert heroes(result) == ["Syn Alpha", "Syn Bravo", "Syn Echo", "Syn Delta", "Syn Charlie", "Syn Foxtrot"]
+    assert_scores(result, {"Syn Alpha": F(219, 640), "Syn Bravo": F(157, 640), "Syn Echo": F(93, 640),
+                           "Syn Delta": F(39, 320), "Syn Charlie": F(31, 320), "Syn Foxtrot": F(31, 640)})
     # Turn metadata still describes the draft turn that is really next (blue's B1).
     assert (result["team"], result["turn_override"], result["pick_order"]) == ("red", True, 1)
     assert (result["turn_index"], result["global_pick_index"], result["batch_id"]) == (7, 1, "B1")
 
 
 def test_ally_and_enemy_context_is_averaged_and_independent_of_list_order():
-    state = {"team": "red", "blue_picks": ["Charlie", "Hotel", "India"],
-             "red_picks": ["Alpha", "Bravo"], **W_BANS, "top_k": 6}
+    state = {"team": "red", "blue_picks": ["Syn Charlie", "Syn Hotel", "Syn India"],
+             "red_picks": ["Syn Alpha", "Syn Bravo"], **W_BANS, "top_k": 6}
     result = mvp.recommend_picks(**state)
-    assert heroes(result) == ["Echo", "Delta", "Foxtrot", "Golf", "Juliet", "Kilo"]
-    for hero, expected in {"Echo": F(1277, 7680), "Delta": F(331, 2304), "Foxtrot": F(1277, 23040)}.items():
-        assert scores(result)[hero] == close(expected)
-    delta = [r for r in result["recommendations"] if r["hero"] == "Delta"][0]["score_components"]
+    assert heroes(result) == ["Syn Echo", "Syn Delta", "Syn Foxtrot", "Syn Golf", "Syn Juliet", "Syn Kilo"]
+    assert_scores(result, {"Syn Echo": F(1277, 7680), "Syn Delta": F(331, 2304), "Syn Foxtrot": F(1277, 23040)})
+    delta = [r for r in result["recommendations"] if r["hero"] == "Syn Delta"][0]["score_components"]
     assert (delta["global"], delta["batch"], delta["side"], delta["ally"], delta["enemy"]) == (
         close(F(1, 8)), close(F(1, 8)), close(F(1, 4)), close(F(3, 16)), close(F(1, 9)))
-    permuted = {**state, "blue_picks": ["India", "Hotel", "Charlie"], "red_picks": ["Bravo", "Alpha"]}
+    permuted = {**state, "blue_picks": ["Syn India", "Syn Hotel", "Syn Charlie"], "red_picks": ["Syn Bravo", "Syn Alpha"]}
     assert mvp.recommend_picks(**permuted) == result
 
 
 def test_context_heroes_without_statistics_contribute_the_global_baseline():
     # Red's picks have no enemy statistics, so they add the plain global distribution and
     # only the ally context (Alpha, batch B2,B3) moves these scores away from the baseline.
-    with_fallback_enemies = mvp.recommend_picks(team="blue", blue_picks=["Alpha"],
-                                                red_picks=["Golf", "Hotel"], **W_BANS, top_k=5)
-    for hero, expected in {"Charlie": F(1009, 3840), "Bravo": F(433, 2560), "Echo": F(353, 2560),
-                           "Delta": F(353, 3840), "Foxtrot": F(353, 7680)}.items():
-        assert scores(with_fallback_enemies)[hero] == close(expected)
-    assert heroes(with_fallback_enemies) == ["Charlie", "Bravo", "Echo", "Delta", "Foxtrot"]
+    with_fallback_enemies = mvp.recommend_picks(team="blue", blue_picks=["Syn Alpha"],
+                                                red_picks=["Syn Golf", "Syn Hotel"], **W_BANS, top_k=5)
+    assert_scores(with_fallback_enemies, {"Syn Charlie": F(1009, 3840), "Syn Bravo": F(433, 2560), "Syn Echo": F(353, 2560),
+                           "Syn Delta": F(353, 3840), "Syn Foxtrot": F(353, 7680)})
+    assert heroes(with_fallback_enemies) == ["Syn Charlie", "Syn Bravo", "Syn Echo", "Syn Delta", "Syn Foxtrot"]
 
 
 def test_ban_scores_are_phase_team_frequencies_with_zero_count_evidence_sorted_by_name():
     result = mvp.recommend_bans(team="blue", **ban_state(0), top_k=6)
-    assert heroes(result) == ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"]
+    assert heroes(result) == ["Syn Alpha", "Syn Bravo", "Syn Charlie", "Syn Delta", "Syn Echo", "Syn Foxtrot"]
     assert [r["score"] for r in result["recommendations"]] == [0.75, 0.25, 0.0, 0.0, 0.0, 0.0]
     # Echo is listed with count zero: it keeps "evidence" yet ties the fallback heroes at 0.0,
     # so name order interleaves evidence-backed and fallback rows (current behavior).
@@ -222,11 +241,11 @@ def test_ban_scores_are_phase_team_frequencies_with_zero_count_evidence_sorted_b
 
 def test_second_phase_ban_uses_phase_two_counts_and_empty_counts_mean_all_fallback():
     blue = mvp.recommend_bans(team="blue", **ban_state(7), top_k=4)
-    assert heroes(blue) == ["Delta", "Bravo", "Charlie", "Echo"]
+    assert heroes(blue) == ["Syn Delta", "Syn Bravo", "Syn Charlie", "Syn Echo"]
     assert blue["recommendations"][0]["score"] == 1.0
     assert blue["recommendations"][0]["score_components"]["ban_rate"] == close(F(4, 17))
     red = mvp.recommend_bans(team="red", **ban_state(6), top_k=4)
-    assert heroes(red) == ["Alpha", "Bravo", "Charlie", "Delta"]  # catalog order: no phase-2 red data
+    assert heroes(red) == ["Syn Alpha", "Syn Bravo", "Syn Charlie", "Syn Delta"]  # catalog order: no phase-2 red data
     assert {r["evidence_source"] for r in red["recommendations"]} == {"catalog_fallback"}
     assert red["fallback_count"] == 4 and all(r["score"] == 0.0 for r in red["recommendations"])
 
@@ -234,14 +253,14 @@ def test_second_phase_ban_uses_phase_two_counts_and_empty_counts_mean_all_fallba
 # --------------------------------------------------------------------------- pair semantics
 
 def test_open_pair_member_is_ignored_as_context_and_excluded_from_candidates():
-    first = mvp.recommend_picks(team="red", blue_picks=["Alpha"], red_picks=[], **W_BANS, top_k=20)
-    second = mvp.recommend_picks(team="red", blue_picks=["Alpha"], red_picks=["Bravo"], **W_BANS, top_k=20)
-    for hero, expected in {"Echo": F(111, 640), "Delta": F(9, 64), "Charlie": F(37, 320),
-                           "Foxtrot": F(37, 640)}.items():
-        assert scores(first)[hero] == close(expected)
-        assert scores(second)[hero] == close(expected)
-    assert "Bravo" in heroes(first) and "Bravo" not in heroes(second)
-    assert "Alpha" not in heroes(first) and "Alpha" not in heroes(second)
+    first = mvp.recommend_picks(team="red", blue_picks=["Syn Alpha"], red_picks=[], **W_BANS, top_k=20)
+    second = mvp.recommend_picks(team="red", blue_picks=["Syn Alpha"], red_picks=["Syn Bravo"], **W_BANS, top_k=20)
+    worked = {"Syn Echo": F(111, 640), "Syn Delta": F(9, 64), "Syn Charlie": F(37, 320),
+              "Syn Foxtrot": F(37, 640)}
+    assert_scores(first, worked)
+    assert_scores(second, worked)
+    assert "Syn Bravo" in heroes(first) and "Syn Bravo" not in heroes(second)
+    assert "Syn Alpha" not in heroes(first) and "Syn Alpha" not in heroes(second)
     assert (first["remaining_selections"], second["remaining_selections"]) == (2, 1)
     assert first["inference_mode"] == "unordered_prebatch_marginal_hero_scores"
     assert second["inference_mode"] == "remaining_member_filter_only"
@@ -262,36 +281,35 @@ def test_second_pair_member_state_scores_like_the_state_before_the_pair_started(
 def test_open_pair_member_is_the_last_listed_pick_current_behavior():
     # Current behavior: the trailing entry of the side's pick list is treated as the open pair
     # member, so list order matters for an in-progress pair (unlike completed pairs above).
-    base = {"team": "blue", "red_picks": ["Golf", "Hotel"], **W_BANS, "top_k": 5}
-    alpha_first = mvp.recommend_picks(blue_picks=["Alpha", "Oscar"], **base)
-    oscar_first = mvp.recommend_picks(blue_picks=["Oscar", "Alpha"], **base)
-    assert scores(alpha_first)["Charlie"] == close(F(1009, 3840))
-    assert scores(oscar_first)["Charlie"] == close(F(4, 15))
-    for hero, expected in {"Bravo": F(23, 160), "Echo": F(23, 160), "Delta": F(23, 240),
-                           "Foxtrot": F(23, 480)}.items():
-        assert scores(oscar_first)[hero] == close(expected)
+    base = {"team": "blue", "red_picks": ["Syn Golf", "Syn Hotel"], **W_BANS, "top_k": 5}
+    alpha_first = mvp.recommend_picks(blue_picks=["Syn Alpha", "Syn Oscar"], **base)
+    oscar_first = mvp.recommend_picks(blue_picks=["Syn Oscar", "Syn Alpha"], **base)
+    assert scores(alpha_first)["Syn Charlie"] == close(F(1009, 3840))
+    assert scores(oscar_first)["Syn Charlie"] == close(F(4, 15))
+    assert_scores(oscar_first, {"Syn Bravo": F(23, 160), "Syn Echo": F(23, 160), "Syn Delta": F(23, 240),
+                           "Syn Foxtrot": F(23, 480)})
 
 
 def test_non_strict_preview_for_the_other_side_during_an_open_pair_current_behavior():
     # Current behavior: the open-pair trim is applied to the side that is really on turn (red),
     # not to the requested side, so a blue preview ignores red's already-chosen member.
-    preview = mvp.recommend_picks(team="blue", strict_turn=False, blue_picks=["Alpha"],
-                                  red_picks=["Bravo"], **W_BANS, top_k=5)
-    equivalent = mvp.recommend_picks(team="blue", strict_turn=False, blue_picks=["Alpha"],
+    preview = mvp.recommend_picks(team="blue", strict_turn=False, blue_picks=["Syn Alpha"],
+                                  red_picks=["Syn Bravo"], **W_BANS, top_k=5)
+    equivalent = mvp.recommend_picks(team="blue", strict_turn=False, blue_picks=["Syn Alpha"],
                                      red_picks=[], **W_BANS, top_k=6)
-    for hero, expected in {"Echo": F(85, 512), "Charlie": F(101, 768), "Delta": F(85, 768),
-                           "Foxtrot": F(85, 1536)}.items():
+    for hero, expected in {"Syn Echo": F(85, 512), "Syn Charlie": F(101, 768), "Syn Delta": F(85, 768),
+                           "Syn Foxtrot": F(85, 1536)}.items():
         assert scores(preview)[hero] == close(expected) == scores(equivalent)[hero]
-    assert "Bravo" not in heroes(preview) and "Bravo" in heroes(equivalent)
+    assert "Syn Bravo" not in heroes(preview) and "Syn Bravo" in heroes(equivalent)
     assert (preview["team"], preview["turn_override"], preview["pick_order"]) == ("blue", True, 2)
     assert (preview["turn_index"], preview["global_pick_index"], preview["batch_id"]) == (9, 3, "R1,R2")
 
 
 @pytest.mark.parametrize("count,swap", [
-    (3, {"red_picks": ["India", "Hotel"]}),
-    (5, {"blue_picks": ["Golf", "Kilo", "Juliet"], "red_picks": ["India", "Hotel"]}),
-    (9, {"blue_picks": ["Golf", "Kilo", "Juliet", "Oscar", "November"],
-         "red_picks": ["India", "Hotel", "Lima", "Mike"]}),
+    (3, {"red_picks": ["Syn India", "Syn Hotel"]}),
+    (5, {"blue_picks": ["Syn Golf", "Syn Kilo", "Syn Juliet"], "red_picks": ["Syn India", "Syn Hotel"]}),
+    (9, {"blue_picks": ["Syn Golf", "Syn Kilo", "Syn Juliet", "Syn Oscar", "Syn November"],
+         "red_picks": ["Syn India", "Syn Hotel", "Syn Lima", "Syn Mike"]}),
 ])
 def test_completed_pair_member_order_does_not_change_the_response(count, swap):
     state = pick_state(count)
@@ -301,10 +319,40 @@ def test_completed_pair_member_order_does_not_change_the_response(count, swap):
         mvp.recommend_picks(team=PICK_SIDES[count], **state, top_k=6)
 
 
+def test_observed_ties_break_by_hero_name_not_by_statistics_order():
+    mvp.load_snapshot()["statistics"].update(
+        {"global": {"Syn Echo": 1, "Syn Bravo": 1}, "batch": {}, "side": {}, "ally": {}, "enemy": {}})
+    result = mvp.recommend_picks(team="blue", strict_turn=False, top_k=4)
+    assert heroes(result) == ["Syn Bravo", "Syn Echo", "Syn Alpha", "Syn Charlie"]
+    assert scores(result)["Syn Bravo"] == scores(result)["Syn Echo"] == close(F(1, 2))
+
+
+def test_ban_lists_filter_pick_candidates_but_never_change_their_scores():
+    bare = mvp.recommend_picks(team="blue", strict_turn=False, top_k=20)
+    banned = mvp.recommend_picks(team="blue", strict_turn=False, **W_BANS, top_k=20)
+    assert not set(sum(W_BANS.values(), [])) & set(heroes(banned))
+    assert banned["candidate_count"] == bare["candidate_count"] - 6
+    for hero, score in scores(banned).items():
+        assert score == scores(bare)[hero]
+
+
+def test_non_strict_open_pair_for_the_side_on_turn_with_unknown_bans():
+    result = mvp.recommend_picks(team="red", strict_turn=False, blue_picks=["Syn Alpha"],
+                                 red_picks=["Syn Bravo"], top_k=20)
+    assert_scores(result, {"Syn Echo": F(111, 640), "Syn Delta": F(9, 64), "Syn Charlie": F(37, 320),
+                           "Syn Foxtrot": F(37, 640)})
+    assert (result["turn_override"], result["remaining_selections"], result["ban_knowledge"]) == (
+        False, 1, "unknown_or_incomplete")
+    assert result["inference_mode"] == "remaining_member_filter_only"
+    assert "Syn Bravo" not in heroes(result) and result["candidate_count"] == 20
+
+
 # ----------------------------------------------------------------------- turn metadata tables
 
-PICK_TABLE = [
-    # count, team, pick_order, phase, turn_index, global_pick_index, batch, size, remaining, mode, profile
+PickRow = namedtuple("PickRow", "count team order phase turn global_index batch size remaining mode profile")
+BanRow = namedtuple("BanRow", "count team order turn phase")
+
+PICK_TABLE = [PickRow(*row) for row in [
     (0, "blue", 1, 1, 7, 1, "B1", 1, 1, "unordered_prebatch_marginal_hero_scores", "opener"),
     (1, "red", 1, 1, 8, 2, "R1,R2", 2, 2, "unordered_prebatch_marginal_hero_scores", "bridge"),
     (2, "red", 2, 1, 9, 3, "R1,R2", 2, 1, "remaining_member_filter_only", "bridge"),
@@ -315,10 +363,10 @@ PICK_TABLE = [
     (7, "blue", 4, 2, 18, 8, "B4,B5", 2, 2, "unordered_prebatch_marginal_hero_scores", "closer"),
     (8, "blue", 5, 2, 19, 9, "B4,B5", 2, 1, "remaining_member_filter_only", "closer"),
     (9, "red", 5, 2, 20, 10, "R5", 1, 1, "unordered_prebatch_marginal_hero_scores", "closer"),
-]
+]]
 
 
-@pytest.mark.parametrize("row", PICK_TABLE, ids=[f"pick{r[0]}" for r in PICK_TABLE])
+@pytest.mark.parametrize("row", PICK_TABLE, ids=[f"pick{r.count}" for r in PICK_TABLE])
 def test_pick_turn_and_batch_metadata_for_every_pick_count(row):
     count, team, order, phase, turn, global_index, batch, size, remaining, mode, profile = row
     result = mvp.recommend_picks(team=team, **pick_state(count), top_k=20)
@@ -332,20 +380,20 @@ def test_pick_turn_and_batch_metadata_for_every_pick_count(row):
     assert result["order_profile"] == {"id": profile, "title": title,
                                        "summary": "Canonical pre-batch context"}
     assert result["ban_knowledge"] == "completed_phases_known"
-    eligible = 22 - count - (6 if count < 6 else 10)
+    eligible = len(POOL) - count - (6 if count < 6 else 10)
     assert result["candidate_count"] == eligible == result["rerank_pool_size"]
     used = set(sum(pick_state(count).values(), []))
     assert not used & set(heroes(result)) and len(result["recommendations"]) == min(20, eligible)
 
 
-BAN_TABLE = [  # count, team, ban_order, turn_index, phase
+BAN_TABLE = [BanRow(*row) for row in [
     (0, "blue", 1, 1, 1), (1, "red", 1, 2, 1), (2, "blue", 2, 3, 1), (3, "red", 2, 4, 1),
     (4, "blue", 3, 5, 1), (5, "red", 3, 6, 1), (6, "red", 4, 13, 2), (7, "blue", 4, 14, 2),
     (8, "red", 5, 15, 2), (9, "blue", 5, 16, 2),
-]
+]]
 
 
-@pytest.mark.parametrize("row", BAN_TABLE, ids=[f"ban{r[0]}" for r in BAN_TABLE])
+@pytest.mark.parametrize("row", BAN_TABLE, ids=[f"ban{r.count}" for r in BAN_TABLE])
 def test_ban_turn_metadata_for_every_ban_count(row):
     count, team, order, turn, phase = row
     result = mvp.recommend_bans(team=team, **ban_state(count), top_k=20)
@@ -355,7 +403,7 @@ def test_ban_turn_metadata_for_every_ban_count(row):
     assert result["order_profile"]["id"] == "bridge"
     assert result["inference_mode"] == "unordered_prebatch_marginal_hero_scores"
     assert result["ban_knowledge"] == "unknown_or_incomplete"
-    eligible = 22 - count - (0 if count < 6 else 6)
+    eligible = len(POOL) - count - (0 if count < 6 else 6)
     assert result["candidate_count"] == eligible
     used = set(sum(ban_state(count).values(), []))
     assert not used & set(heroes(result))
@@ -366,25 +414,25 @@ def test_ban_turn_metadata_for_every_ban_count(row):
 def test_non_strict_picks_accept_missing_or_partial_bans_and_report_incomplete_knowledge():
     none = mvp.recommend_picks(team="blue", strict_turn=False)
     assert none["ban_knowledge"] == "unknown_or_incomplete" and none["candidate_count"] == 22
-    partial = mvp.recommend_picks(team="blue", strict_turn=False, blue_bans=["Quebec", "Romeo"])
+    partial = mvp.recommend_picks(team="blue", strict_turn=False, blue_bans=["Syn Quebec", "Syn Romeo"])
     assert partial["ban_knowledge"] == "unknown_or_incomplete" and partial["candidate_count"] == 20
     complete = mvp.recommend_picks(team="blue", strict_turn=False, **W_BANS)
     assert complete["ban_knowledge"] == "completed_phases_known"
     # At R4 the completed phase needs five bans per side, so three each is still incomplete.
-    r4 = {**pick_state(6), "blue_bans": ["Quebec", "Sierra", "Uniform"],
-          "red_bans": ["Romeo", "Tango", "Victor"]}
+    r4 = {**pick_state(6), "blue_bans": ["Syn Quebec", "Syn Sierra", "Syn Uniform"],
+          "red_bans": ["Syn Romeo", "Syn Tango", "Syn Victor"]}
     assert mvp.recommend_picks(team="red", strict_turn=False, **r4)["ban_knowledge"] == \
         "unknown_or_incomplete"
     assert mvp.recommend_picks(team="red", **pick_state(6))["ban_knowledge"] == "completed_phases_known"
 
 
 def test_non_strict_picks_still_reject_future_phase_bans_and_non_canonical_picks():
-    four_bans = {"blue_bans": ["Quebec", "Romeo", "Sierra", "Tango"]}
+    four_bans = {"blue_bans": ["Syn Quebec", "Syn Romeo", "Syn Sierra", "Syn Tango"]}
     assert rejected(mvp.recommend_picks, strict_turn=False, **four_bans) == \
         "Future-phase bans cannot enter the current pick state"
-    assert rejected(mvp.recommend_picks, strict_turn=False, red_picks=["Golf"]) == \
+    assert rejected(mvp.recommend_picks, strict_turn=False, red_picks=["Syn Golf"]) == \
         "Picks do not match a current canonical draft prefix"
-    assert rejected(mvp.recommend_picks, strict_turn=False, blue_picks=["Golf", "Hotel"]) == \
+    assert rejected(mvp.recommend_picks, strict_turn=False, blue_picks=["Syn Golf", "Syn Hotel"]) == \
         "Picks do not match a current canonical draft prefix"
 
 
@@ -393,11 +441,11 @@ def test_non_strict_picks_still_reject_future_phase_bans_and_non_canonical_picks
     ({"team": "red"}, "Pick phase requires 6 completed bans"),  # bans are checked before the turn
     ({"team": "red", **W_BANS}, "It is currently blue's pick turn, not red's."),
     ({"team": "blue", **{k: v for k, v in pick_state(6).items() if k.endswith("picks")},
-      "blue_bans": ["Quebec", "Sierra", "Uniform"], "red_bans": ["Romeo", "Tango", "Victor"]},
+      "blue_bans": ["Syn Quebec", "Syn Sierra", "Syn Uniform"], "red_bans": ["Syn Romeo", "Syn Tango", "Syn Victor"]},
      "Pick phase requires 10 completed bans"),
-    ({"team": "blue", "blue_picks": ["Golf", "Hotel"], **W_BANS},
+    ({"team": "blue", "blue_picks": ["Syn Golf", "Syn Hotel"], **W_BANS},
      "Picks do not match a current canonical draft prefix"),
-    ({"team": "blue", **W_BANS, "blue_bans": W_BANS["blue_bans"] + ["Papa"]},
+    ({"team": "blue", **W_BANS, "blue_bans": W_BANS["blue_bans"] + ["Syn Papa"]},
      "Future-phase bans cannot enter the current pick state"),
 ])
 def test_strict_pick_rejections_use_exact_messages_in_current_check_order(kwargs, message):
@@ -407,9 +455,9 @@ def test_strict_pick_rejections_use_exact_messages_in_current_check_order(kwargs
 @pytest.mark.parametrize("kwargs,message", [
     ({"team": "red", **ban_state(0)}, "It is currently blue's ban turn, not red's."),
     ({"team": "blue", **ban_state(1)}, "It is currently red's ban turn, not blue's."),
-    ({"team": "blue", "blue_bans": ["Quebec", "Romeo"]}, "Bans do not match a canonical current draft prefix"),
-    ({"team": "blue", "blue_picks": ["Golf"]}, "Bans require the matching first or second draft phase"),
-    ({"team": "red", **{**ban_state(6), "red_picks": ["Hotel"]}},
+    ({"team": "blue", "blue_bans": ["Syn Quebec", "Syn Romeo"]}, "Bans do not match a canonical current draft prefix"),
+    ({"team": "blue", "blue_picks": ["Syn Golf"]}, "Bans require the matching first or second draft phase"),
+    ({"team": "red", **{**ban_state(6), "red_picks": ["Syn Hotel"]}},
      "Bans require the matching first or second draft phase"),
     ({"team": "blue", **{**ban_state(6), "blue_picks": [], "red_picks": []}},
      "Bans require the matching first or second draft phase"),
@@ -422,61 +470,74 @@ def test_non_strict_bans_ignore_prefix_phase_and_turn_checks_and_derive_metadata
     other_side = mvp.recommend_bans(team="red", strict_turn=False, top_k=3)
     assert (other_side["team"], other_side["ban_order"], other_side["turn_index"],
             other_side["turn_override"], other_side["phase_index"]) == ("red", 1, 1, True, 1)
-    skewed = mvp.recommend_bans(team="blue", strict_turn=False, blue_bans=["Quebec", "Sierra"])
+    skewed = mvp.recommend_bans(team="blue", strict_turn=False, blue_bans=["Syn Quebec", "Syn Sierra"])
     assert (skewed["ban_order"], skewed["turn_index"], skewed["turn_override"]) == (3, 3, False)
-    with_picks = mvp.recommend_bans(team="blue", strict_turn=False, blue_picks=["Golf"], top_k=20)
-    assert "Golf" not in heroes(with_picks) and with_picks["candidate_count"] == 21
+    with_picks = mvp.recommend_bans(team="blue", strict_turn=False, blue_picks=["Syn Golf"], top_k=20)
+    assert "Syn Golf" not in heroes(with_picks) and with_picks["candidate_count"] == 21
     # Phase follows the total ban count, not the picks, so six bans select phase two data.
-    six = mvp.recommend_bans(team="blue", strict_turn=False, blue_bans=["Quebec", "Sierra", "Uniform"],
-                             red_bans=["Romeo", "Tango", "Victor"], top_k=1)
-    assert six["phase_index"] == 2 and heroes(six) == ["Delta"] and six["turn_override"] is True
+    six = mvp.recommend_bans(team="blue", strict_turn=False, blue_bans=["Syn Quebec", "Syn Sierra", "Syn Uniform"],
+                             red_bans=["Syn Romeo", "Syn Tango", "Syn Victor"], top_k=1)
+    assert six["phase_index"] == 2 and heroes(six) == ["Syn Delta"] and six["turn_override"] is True
 
 
 def test_non_strict_bans_still_reject_terminal_and_invalid_lists():
     assert rejected(mvp.recommend_bans, team="blue", strict_turn=False, **ban_state(10)) == \
         "No remaining ban turns in the current draft state"
-    assert rejected(mvp.recommend_bans, team="blue", strict_turn=False, blue_picks=["Golf", "Golf"]) == \
+    assert rejected(mvp.recommend_bans, team="blue", strict_turn=False, blue_picks=["Syn Golf", "Syn Golf"]) == \
         "A hero cannot occur twice or be both selected and banned"
 
 
 # ---------------------------------------------------------- lists, availability, terminal states
 
 @pytest.mark.parametrize("field", ["blue_picks", "red_picks", "blue_bans", "red_bans"])
-def test_a_sixth_entry_in_any_list_is_rejected_before_other_checks(either, field):
-    message = rejected(either, team="blue", strict_turn=False, **{field: list(POOL[:6])})
+def test_a_sixth_entry_in_any_list_is_rejected_before_other_checks(action, field):
+    message = rejected(action, team="blue", strict_turn=False, **{field: list(POOL[:6])})
     assert message == "Each team has at most five picks and five bans"
     # The size check precedes membership checks even when a hero is unknown.
-    assert rejected(either, team="blue", **{field: ["Zulu", *POOL[:5]]}) == message
+    assert rejected(action, team="blue", **{field: ["Zulu", *POOL[:5]]}) == message
 
 
-@pytest.mark.parametrize("field", ["blue_picks", "red_picks", "blue_bans", "red_bans"])
-def test_five_entries_pass_the_list_check_and_are_judged_by_later_rules(either, field):
-    try:
-        either(team="blue", strict_turn=False, **{field: list(POOL[:5])})
-    except ValueError as caught:  # e.g. a non-canonical pick prefix, not the size rule
-        assert str(caught) != "Each team has at most five picks and five bans"
+FIVE_ENTRY_OUTCOMES = [  # five entries pass the size rule; what happens next differs by action
+    ("picks", "blue_picks", "Picks do not match a current canonical draft prefix"),
+    ("picks", "red_picks", "Picks do not match a current canonical draft prefix"),
+    ("picks", "blue_bans", "Future-phase bans cannot enter the current pick state"),
+    ("picks", "red_bans", "Future-phase bans cannot enter the current pick state"),
+    ("bans", "blue_picks", None), ("bans", "red_picks", None),
+    ("bans", "blue_bans", None), ("bans", "red_bans", None),
+]
+
+
+@pytest.mark.parametrize("kind,field,message", FIVE_ENTRY_OUTCOMES,
+                         ids=[f"{k}-{f}" for k, f, _ in FIVE_ENTRY_OUTCOMES])
+def test_five_entries_pass_the_size_rule_and_meet_the_next_rule(kind, field, message):
+    call = {"picks": mvp.recommend_picks, "bans": mvp.recommend_bans}[kind]
+    kwargs = {"team": "blue", "strict_turn": False, field: list(POOL[:5])}
+    if message is None:
+        assert call(**kwargs)["recommendations"]
+    else:
+        assert rejected(call, **kwargs) == message
 
 
 @pytest.mark.parametrize("state", [
-    {"blue_picks": ["Golf", "Golf"]},
-    {"blue_picks": ["Golf"], "red_picks": ["Golf"]},
-    {"blue_picks": ["Golf"], "blue_bans": ["Golf"]},
-    {"blue_bans": ["Golf"], "red_bans": ["Golf"]},
-    {"red_picks": ["Golf"], "blue_bans": ["Golf"]},
+    {"blue_picks": ["Syn Golf", "Syn Golf"]},
+    {"blue_picks": ["Syn Golf"], "red_picks": ["Syn Golf"]},
+    {"blue_picks": ["Syn Golf"], "blue_bans": ["Syn Golf"]},
+    {"blue_bans": ["Syn Golf"], "red_bans": ["Syn Golf"]},
+    {"red_picks": ["Syn Golf"], "blue_bans": ["Syn Golf"]},
 ])
-def test_duplicate_or_overlapping_heroes_are_rejected_for_both_actions(either, state):
-    assert rejected(either, team="blue", strict_turn=False, **state) == \
+def test_duplicate_or_overlapping_heroes_are_rejected_for_both_actions(action, state):
+    assert rejected(action, team="blue", strict_turn=False, **state) == \
         "A hero cannot occur twice or be both selected and banned"
 
 
-@pytest.mark.parametrize("hero", ["Zulu", "alpha", "Alpha ", " Alpha", "", 7, None])
-def test_unknown_inexact_or_non_string_hero_names_are_rejected(either, hero):
-    assert rejected(either, team="blue", strict_turn=False, blue_picks=[hero]) == "Unknown simulator hero"
+@pytest.mark.parametrize("hero", ["Zulu", "syn alpha", "Syn Alpha ", " Syn Alpha", "", 7, None])
+def test_unknown_inexact_or_non_string_hero_names_are_rejected(action, hero):
+    assert rejected(action, team="blue", strict_turn=False, blue_picks=[hero]) == "Unknown simulator hero"
 
 
 @pytest.mark.parametrize("team", [None, "", "Blue", "green", 1])
-def test_team_must_be_exactly_blue_or_red(either, team):
-    assert rejected(either, team=team) == "Team must be 'blue' or 'red'"
+def test_team_must_be_exactly_blue_or_red(action, team):
+    assert rejected(action, team=team) == "Team must be 'blue' or 'red'"
 
 
 def test_none_lists_equal_empty_lists_and_caller_lists_are_never_mutated():
@@ -485,9 +546,9 @@ def test_none_lists_equal_empty_lists_and_caller_lists_are_never_mutated():
     assert nones == mvp.recommend_picks(team="blue", strict_turn=False, blue_picks=[], red_picks=[],
                                         blue_bans=[], red_bans=[])
     state = pick_state(5)
-    snapshot = deepcopy(state)
+    before = deepcopy(state)
     first = mvp.recommend_picks(team="red", **state)
-    assert state == snapshot and first == mvp.recommend_picks(team="red", **state)
+    assert state == before and first == mvp.recommend_picks(team="red", **state)
     first["recommendations"].clear()
     first["limitations"]["tampered"] = True
     assert mvp.load_snapshot()["limitations"] == {"synthetic": "fixture only; says nothing about real data"}
@@ -507,43 +568,43 @@ def test_terminal_states_reject_both_actions_before_prefix_checks():
 
 
 def test_disabled_heroes_leave_the_pool_without_being_double_counted(monkeypatch):
-    monkeypatch.setenv("ML2_DISABLED_HEROES", "Echo, Foxtrot")
+    monkeypatch.setenv("ML2_DISABLED_HEROES", "Syn Echo, Syn Foxtrot")
     mvp.hero_pool.cache_clear()
     plain = mvp.recommend_picks(team="blue", **pick_state(0), top_k=20)
-    assert {"Echo", "Foxtrot"}.isdisjoint(heroes(plain)) and plain["candidate_count"] == 14
+    assert {"Syn Echo", "Syn Foxtrot"}.isdisjoint(heroes(plain)) and plain["candidate_count"] == 14
     # Submitting a disabled hero as an existing pick is accepted and does not shrink it twice.
-    picked = mvp.recommend_picks(team="red", blue_picks=["Echo"], **W_BANS, top_k=20)
-    assert picked["candidate_count"] == 14 and "Echo" not in heroes(picked)
+    picked = mvp.recommend_picks(team="red", blue_picks=["Syn Echo"], **W_BANS, top_k=20)
+    assert picked["candidate_count"] == 14 and "Syn Echo" not in heroes(picked)
 
 
 def test_pool_override_file_defines_candidates_and_extra_names_are_accepted(monkeypatch, tmp_path):
     path = tmp_path / "pool.json"
-    path.write_text(json.dumps(["Alpha", "Bravo", "Charlie", "Whiskey"]), encoding="utf-8")
+    path.write_text(json.dumps(["Syn Alpha", "Syn Bravo", "Syn Charlie", "Whiskey"]), encoding="utf-8")
     monkeypatch.setenv("ML2_SIMULATOR_HERO_POOL", str(path))
     mvp.hero_pool.cache_clear()
     result = mvp.recommend_picks(team="blue", strict_turn=False, top_k=10)
-    assert heroes(result) == ["Alpha", "Bravo", "Charlie", "Whiskey"] and result["candidate_count"] == 4
+    assert heroes(result) == ["Syn Alpha", "Syn Bravo", "Syn Charlie", "Whiskey"] and result["candidate_count"] == 4
     assert result["recommendations"][-1]["evidence_source"] == "catalog_fallback"
     # Current behavior: a name is accepted if it is in the snapshot list OR the active pool.
-    accepted = mvp.recommend_picks(team="red", strict_turn=False, blue_picks=["Whiskey"], red_bans=["Delta"])
-    assert set(heroes(accepted)) == {"Alpha", "Bravo", "Charlie"}
+    accepted = mvp.recommend_picks(team="red", strict_turn=False, blue_picks=["Whiskey"], red_bans=["Syn Delta"])
+    assert set(heroes(accepted)) == {"Syn Alpha", "Syn Bravo", "Syn Charlie"}
 
 
 @pytest.mark.parametrize("top_k", [0, 21, -1, True, 3.0, "3", None])
-def test_top_k_must_be_an_int_from_one_to_twenty(either, top_k):
-    assert rejected(either, team="blue", strict_turn=False, top_k=top_k) == "top_k must be between 1 and 20"
+def test_top_k_must_be_an_int_from_one_to_twenty(action, top_k):
+    assert rejected(action, team="blue", strict_turn=False, top_k=top_k) == "top_k must be between 1 and 20"
 
 
 @pytest.mark.parametrize("rerank", [0, -1, True, 2.0, "2"])
-def test_rerank_pool_size_must_be_a_positive_int_when_given(either, rerank):
-    assert rejected(either, team="blue", strict_turn=False, rerank_pool_size=rerank) == \
+def test_rerank_pool_size_must_be_a_positive_int_when_given(action, rerank):
+    assert rejected(action, team="blue", strict_turn=False, rerank_pool_size=rerank) == \
         "rerank_pool_size must be positive"
 
 
 def test_top_k_and_rerank_pool_size_boundaries_on_a_small_candidate_set():
     state = pick_state(9)  # three candidates left: Bravo, Foxtrot, Papa
     everything = mvp.recommend_picks(team="red", **state, top_k=20)
-    assert heroes(everything) == ["Bravo", "Foxtrot", "Papa"] and everything["candidate_count"] == 3
+    assert heroes(everything) == ["Syn Bravo", "Syn Foxtrot", "Syn Papa"] and everything["candidate_count"] == 3
     assert everything["rerank_pool_size"] == 3
     assert len(mvp.recommend_picks(team="red", **state, top_k=1)["recommendations"]) == 1
     assert mvp.recommend_picks(team="red", **state, rerank_pool_size=2)["rerank_pool_size"] == 2
@@ -636,9 +697,10 @@ def test_repeated_calls_are_deterministic_for_both_actions():
     assert mvp.recommend_bans(team="blue", **ban_state(0)) == mvp.recommend_bans(team="blue", **ban_state(0))
 
 
-def test_synthetic_snapshot_is_what_the_scorer_reads_and_the_real_artifact_is_untouched():
-    assert mvp.load_snapshot()["version"] == "synthetic-contextual-test-v0"
-    assert not mvp.ARTIFACT.exists()
+def test_fixture_blocks_any_read_of_the_real_serving_artifact():
+    for read in (mvp.ARTIFACT.read_bytes, mvp.ARTIFACT.read_text):
+        with pytest.raises(AssertionError, match="must never read the real serving artifact"):
+            read()
 
 
 # ------------------------------------------------------------------------------- API seam
@@ -647,15 +709,24 @@ def _pick_body(**overrides):
     return {"team": "blue", **pick_state(0), **overrides}
 
 
-def test_recommend_routes_return_exactly_the_scorer_payload_with_defaults():
+def test_recommend_routes_forward_the_scorer_payload_unchanged_with_default_top_k():
     picks = CLIENT.post("/draft/recommend-picks", json=_pick_body())
     assert picks.status_code == 200
     assert picks.json() == json.loads(json.dumps(mvp.recommend_picks(team="blue", **pick_state(0))))
-    assert [r["hero"] for r in picks.json()["recommendations"]] == ["Alpha", "Bravo", "Echo"]  # top_k=3
+    assert [r["hero"] for r in picks.json()["recommendations"]] == ["Syn Alpha", "Syn Bravo", "Syn Echo"]  # top_k=3
+    assert picks.json()["recommendations"][0]["score"] == close(F(193, 480))  # worked, not read back
     bans = CLIENT.post("/draft/recommend-bans", json={"team": "blue", **ban_state(0), "top_k": 5})
     assert bans.status_code == 200
     assert bans.json() == json.loads(json.dumps(mvp.recommend_bans(team="blue", **ban_state(0), top_k=5)))
     assert set(bans.json()) == BAN_KEYS
+
+
+def test_disabled_heroes_are_absent_from_route_recommendations(monkeypatch):
+    monkeypatch.setenv("ML2_DISABLED_HEROES", "Syn Alpha")
+    mvp.hero_pool.cache_clear()
+    body = CLIENT.post("/draft/recommend-picks", json={**_pick_body(), "top_k": 20}).json()
+    assert "Syn Alpha" not in [r["hero"] for r in body["recommendations"]]
+    assert body["candidate_count"] == 15  # 22 - 1 disabled - 6 banned
 
 
 PICK_ROUTES = ["/draft/recommend-picks", "/draft/advise-picks"]
@@ -663,7 +734,7 @@ BAN_ROUTES = ["/draft/recommend-bans", "/draft/advise-bans"]
 PICK_REJECTIONS = [
     ({"team": "red", **pick_state(0)}, "It is currently blue's pick turn, not red's."),
     ({"team": "blue", **W_BANS, "blue_picks": list(POOL[:6])}, "Each team has at most five picks and five bans"),
-    ({"team": "blue", **W_BANS, "blue_picks": ["Golf"], "red_picks": ["Golf"]},
+    ({"team": "blue", **W_BANS, "blue_picks": ["Syn Golf"], "red_picks": ["Syn Golf"]},
      "A hero cannot occur twice or be both selected and banned"),
     ({"team": "blue", **W_BANS, "blue_picks": ["Zulu"]}, "Unknown simulator hero"),
     ({"team": "blue", "strict_turn": False, **pick_state(10)}, "No remaining pick turns in the current draft state"),
@@ -672,10 +743,10 @@ PICK_REJECTIONS = [
 BAN_REJECTIONS = [
     ({"team": "red", **ban_state(0)}, "It is currently blue's ban turn, not red's."),
     ({"team": "blue", "blue_bans": list(POOL[:6])}, "Each team has at most five picks and five bans"),
-    ({"team": "blue", "blue_bans": ["Golf", "Golf"]}, "A hero cannot occur twice or be both selected and banned"),
+    ({"team": "blue", "blue_bans": ["Syn Golf", "Syn Golf"]}, "A hero cannot occur twice or be both selected and banned"),
     ({"team": "blue", "blue_bans": ["Zulu"], "strict_turn": False}, "Unknown simulator hero"),
     ({"team": "blue", **ban_state(10)}, "No remaining ban turns in the current draft state"),
-    ({"team": "blue", "blue_picks": ["Golf"]}, "Bans require the matching first or second draft phase"),
+    ({"team": "blue", "blue_picks": ["Syn Golf"]}, "Bans require the matching first or second draft phase"),
 ]
 
 

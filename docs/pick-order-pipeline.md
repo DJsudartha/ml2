@@ -50,6 +50,98 @@
 Review uses headless JSON and generated contact sheets. Browser review tooling is not part
 of the collection pipeline.
 
+## Capture profile compatibility
+
+Complete-draft capture first decodes an in-memory sample every 15 seconds over the
+configured window (three evenly spaced samples for shorter windows). Three samples
+must meet the existing profile's anchor threshold before full chronological capture
+starts. This check does not choose a new profile, lower its threshold, infer a draft
+order, or enable qualification. Short draft overlays or an incorrect scan window can
+still cause a conservative abstention; compatibility sampling is not an accuracy test.
+
+The result includes `layout_preflight` with the profile version, sample count, shape
+matches, accepted anchors, maximum anchor score and threshold. A sample window with
+no matching anchors reports `layout_anchor_not_observed`, distinct from
+`no_observed_complete_transition` after a compatible draft scan. Missing frames,
+wrong frame dimensions and too few matching anchors have separate failure reasons.
+An unknown theme/layout remains quarantined until it has its own calibrated profile
+and chronological evidence; its public tournament/patch name does not establish
+visual compatibility.
+
+Each processed capture row also reports `pipeline_metrics` for acquisition, VOD
+verification, draft-window detection, anchors, chronological reconstruction,
+accuracy, recovery and human intervention. Acquisition, independent accuracy and
+the actual draft-window boundaries remain `not_measured` when this command only
+receives a normalized input and configured scan window. A complete machine result
+is `proposed_complete` and still requires human review. Retry counts describe only
+full chronological decode attempts; the compatibility check does not retry a known
+profile mismatch or automatically accept an uncalibrated alternative.
+Source/VOD recovery is separately `not_attempted` by this command. An incomplete
+result leaves human intervention `not_established_until_recovery_checked` unless
+the profile explicitly declares that calibration is needed. This avoids turning a
+transient fetch failure or wrong window into an unsupported request for manual work.
+
+The diagnostic `technical_signature` binds the actual resolved layout hash,
+profile/capture/suggestion versions, recognition mode, available gallery release,
+implemented pick/ban constants and slot semantics. It does not rename an extractor
+version as a recognition, draft-format or commitment-rule version. Missing explicit
+bindings remain null and are listed in `unknown_bindings`; `qualification_compatible`
+stays false. A diagnostic layout match or machine proposal cannot supply the separate
+case-bound version evidence and independent qualification required by T2.
+
+Private `checkpoints/<job_identity>.json` sidecars atomically record the last
+completed metadata/layout stage, its technical signature, and counters for at most
+three chronological attempts. Attempt counters are flushed before retries and on
+handled timeout or interruption; abrupt process termination retains the last saved
+stage. These checkpoints contain no URLs, media, rosters or pick payloads and always
+declare `accepted: false`. They are diagnostics, not a resumable acceptance record;
+the existing review fields retain their meaning.
+
+Native chronological capture also refreshes its atomic checkpoint every 300 observed
+frames. It records decoder-wait time, detector time, decoded frame count and total
+decoded-image bytes, without sampling or dropping frames. Decoder wait combines
+transport, demux/encoding, pipe transfer and local JPEG decoding; it does not identify
+which dependency consumed that time. The byte counter is the decoded image footprint,
+not network traffic. Metadata, profile preflight and identity/OCR matching have separate
+wall durations; unentered stages remain null. Checkpoint counts are partial observations
+of an in-progress attempt and never establish acceptance or accuracy.
+
+`needs_human_lock_confirmation` remains true for visual completion. A seen placeholder,
+stable artwork and persistence into the selected frame do not independently prove a UI
+confirmation event: a preview can also persist. The source needs an independently
+validated commitment cue (such as a bound turn/phase transition or explicit confirm
+indicator), with layout-specific semantics, before automatic confirmation is justified.
+Matching an exposed human-reviewed batch order does not supply that missing cue.
+
+The first reciprocal artwork-movement rejection reports `first_movement_event` in
+the row diagnostics and attempt checkpoint: decoder source time, 1-based capture
+observation index, decoded-frame pixel hash, affected slots, their prior observation
+locations, actual correlation scores, unchanged thresholds and current lock geometry.
+`accepted_lock_proof` remains false; `reciprocal_slot_artwork_movement` describes the
+observed predicate without claiming verified movement after a committed pick.
+With crop evidence enabled, at most those two artwork crops are saved under the
+private run's `movement/` directory with hashes. No hero assignment, media URL or
+full frame is added to the event. Crop-retention failure is explicit and still
+leaves chronology rejected. Other slot-artwork changes also remain abstentions.
+
+### VOD metadata failure diagnostics
+
+The VOD verifier reports `video_metadata_unavailable` when no metadata was obtained,
+without claiming an uploader or video-ID mismatch. `metadata_failure` preserves an
+allowlisted source diagnosis such as `private_video`, `removed_video`, `dns_failure`,
+`metadata_timeout`, `rate_limited`, or `access_restricted`. Unknown failures remain
+`unknown_metadata_failure`; source error text, request headers, and signed URLs are
+not copied into these diagnostics. Available metadata still undergoes the existing
+uploader, video-ID, title, game-number, and date checks. Fixture verification remains
+ineligible as live evidence.
+
+Direct Liquipedia links retain their original manifest provenance and expected video ID.
+No alternate is automatically substituted after an availability failure. The current
+official-upload discovery path has no caller-level page budget and prioritizes the same
+direct URL, so automatic retry needs a bounded recovery contract, failure lineage, and
+full alternate verification first. An unavailable source stays unresolved until an
+accessible authorized source passes verification or a custodian supplies one.
+
 ## Current consistency-gate state — 27 September 2026
 
 - The previous 60-game selection with ID

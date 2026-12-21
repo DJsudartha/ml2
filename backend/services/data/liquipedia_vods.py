@@ -4,9 +4,38 @@ Liquipedia supplies the game association, not proof of uploader identity or medi
 availability. Series-only links remain review items until their game is located.
 """
 
+import json
 import re
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlsplit
+
+
+def metadata_failure_code(error):
+    """Return only an allowlisted diagnosis; never persist downloader error text."""
+    if isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
+        return "metadata_timeout"
+    if isinstance(error, json.JSONDecodeError):
+        return "invalid_metadata_json"
+    message = getattr(error, "stderr", None) or str(error)
+    if isinstance(message, bytes):
+        message = message.decode("utf-8", errors="replace")
+    message = message.casefold()
+    for code, markers in (
+        ("private_video", ("private video",)),
+        ("removed_video", ("video has been removed", "video was removed", "video is no longer available")),
+        ("dns_failure", ("getaddrinfo", "failed to resolve", "name resolution")),
+        ("metadata_timeout", ("timed out", "timeout")),
+        ("rate_limited", ("http error 429", "too many requests")),
+        ("access_restricted", ("sign in", "not available in your country", "age-restricted")),
+        ("http_forbidden", ("http error 403",)),
+        ("network_failure", ("connection refused", "connection reset", "network is unreachable")),
+        ("unavailable_video", ("video unavailable", "video is unavailable")),
+        ("extraction_failure", ("unable to extract", "unsupported url")),
+    ):
+        if any(marker in message for marker in markers):
+            return code
+    return "unknown_metadata_failure"
 
 
 def read_video_metadata(url):
@@ -36,6 +65,14 @@ def verify_manifest_media(
             return entry
         try:
             video = metadata_reader(entry["vod_url"])
+            if not isinstance(video, dict) or not video:
+                entry.update(
+                    status="needs_review",
+                    availability="unavailable",
+                    reason="Video metadata is missing or invalid.",
+                    metadata_failure="missing_metadata",
+                )
+                return entry
             entry["channel_id"] = video.get("channel_id")
             entry["video_title"] = video.get("title")
             entry["video_duration_sec"] = video.get("duration")
@@ -67,6 +104,7 @@ def verify_manifest_media(
                 status="needs_review",
                 availability="unavailable",
                 reason=f"Metadata check failed ({type(exc).__name__}).",
+                metadata_failure=metadata_failure_code(exc),
             )
         return entry
 

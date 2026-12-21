@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -21,8 +22,15 @@ from backend.services.data.complete_draft_identity import (  # noqa: E402
     resolve_layout as _layout,
     sample_identity_frames as _sample_identity_frames,
 )
+from backend.services.data.complete_draft_preflight import (  # noqa: E402
+    PREFLIGHT_VERSION,
+    capture_stage_metrics,
+    capture_technical_signature,
+    profile_compatibility,
+)
 from backend.services.data.complete_draft_vod import (  # noqa: E402
     UnverifiedGameVodError,
+    VideoMetadataError,
     decoder_command as _decoder_command,
     input_identity as _capture_input_identity,
     verified_vod_records as _verified_vod_records,
@@ -47,10 +55,12 @@ from backend.services.data.pick_order_review_artifacts import (  # noqa: E402
     cached_evidence_exists as _cached_evidence_exists,
     capture_report_payload,
     persist_evidence as _persist_evidence,
+    persist_movement_crops as _persist_movement_crops,
     write_image as _write_image,
 )
 
 from backend.services.data.vod_pick_order_suggestions import (  # noqa: E402
+    EXTRACTOR_VERSION as SUGGESTION_EXTRACTOR_VERSION,
     HERO_REFERENCE_GALLERY_DIR,
     suggest_pick_order_from_game_evidence,
 )
@@ -74,7 +84,7 @@ def input_identity(
 ):
     """Compatibility facade that injects this command's extractor version."""
     return _capture_input_identity(
-        entry,
+        {**entry, "capture_layout_preflight_version": PREFLIGHT_VERSION},
         profile,
         reference,
         start=start,
@@ -101,6 +111,7 @@ def _incomplete_suggestion(game_id, reason, completion=None, tracker=None):
                 "anchor_frames": tracker.anchor_frames,
                 "maximum_filled": tracker.maximum_filled,
                 "swap_seen": tracker.swap_seen,
+                "first_movement_event": getattr(tracker, "first_movement_event", None),
             }
             if tracker is not None
             else None
@@ -151,6 +162,15 @@ def _manifest_game(entry):
 def _report_payload(rows, requested_games):
     """Compatibility facade for the capture command's stable report helper."""
     return capture_report_payload(rows, requested_games, EXTRACTOR_VERSION)
+
+
+def _save_checkpoint(path, payload):
+    temporary = path.with_suffix(".partial")
+    try:
+        save_json(temporary, payload)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _review_import(args):
@@ -363,7 +383,40 @@ def main():
             "video_id": entry["video_id"],
             "job_identity": identity,
         }
+        metadata_status = "not_measured"
+        metadata_stage_completed = False
+        preflight = None
+        decode_attempts = 0
+        reconstruction_started = False
+        attempt_diagnostics = []
+        performance = {"metadata_wall_seconds": None, "preflight_wall_seconds": None, "attempts": []}
+        row["performance"] = performance
+        metadata_signature = capture_technical_signature(
+            profile, layout_id=entry.get("layout_id"), layout=None,
+            gallery_release_id=gallery_release["release_id"] if gallery_release else None,
+            capture_extractor_version=EXTRACTOR_VERSION,
+            suggestion_extractor_version=SUGGESTION_EXTRACTOR_VERSION,
+        )
+
+        def checkpoint(stage):
+            _save_checkpoint(args.output_dir / "checkpoints" / f"{identity}.json", {
+                "version": 1,
+                "kind": "capture_progress_checkpoint",
+                "entrypoint": "capture_complete_drafts",
+                "job_identity": identity,
+                "stage": stage,
+                "metadata_status": metadata_status,
+                "technical_signature": row.get("technical_signature", metadata_signature),
+                "layout_preflight": preflight,
+                "attempts": attempt_diagnostics[-3:],
+                "performance": performance,
+                "accepted": False,
+            })
+
+        metadata_started = time.perf_counter()
         try:
+            if parse_youtube_vod(entry.get("vod_url")) and args.probe_sec is None:
+                metadata_status = "failed"
             info = video_info(entry["vod_url"])
             if info.get("channel_id") != approved.get(entry["source_id"]):
                 raise ValueError("Unexpected video uploader")
@@ -375,6 +428,11 @@ def main():
                 or _verify_game_video(info, raw_game, entry, sources)
                 if is_youtube and args.probe_sec is None else None
             )
+            if is_youtube and args.probe_sec is None:
+                metadata_status = "passed" if metadata_match is not None else "failed"
+            metadata_stage_completed = True
+            performance["metadata_wall_seconds"] = time.perf_counter() - metadata_started
+            checkpoint("metadata_checked")
             command = _decoder_command(
                 ffmpeg,
                 info["url"],
@@ -402,13 +460,75 @@ def main():
                     frame=str(destination.resolve()),
                 )
             else:
+                preflight_started = time.perf_counter()
                 baseline = cv2.imread(profile["placeholder_frame"])
                 if baseline is None:
                     raise ValueError("Unreadable placeholder reference")
                 layout = _layout(profile)
+                row["technical_signature"] = capture_technical_signature(
+                    profile, layout_id=entry.get("layout_id"), layout=layout,
+                    gallery_release_id=gallery_release["release_id"] if gallery_release else None,
+                    capture_extractor_version=EXTRACTOR_VERSION,
+                    suggestion_extractor_version=SUGGESTION_EXTRACTOR_VERSION,
+                )
+                preflight_tracker = _tracker(layout, baseline, reference, info["fps"])
+                preflight_command = _decoder_command(
+                    ffmpeg, info["url"], start, args.duration_sec,
+                    sample_interval_sec=min(15.0, args.duration_sec / 3),
+                )
+                with closing(
+                    decoded_frames(
+                        preflight_command,
+                        fps=1 / min(15.0, args.duration_sec / 3),
+                        start_sec=start,
+                        use_timestamps=True,
+                    )
+                ) as frames:
+                    preflight = profile_compatibility(frames, preflight_tracker)
+                performance["preflight_wall_seconds"] = time.perf_counter() - preflight_started
+                row["layout_preflight"] = {
+                    **preflight,
+                    "profile_version": profile.get("version"),
+                    "layout_id": entry.get("layout_id"),
+                }
+                checkpoint("layout_preflight_completed")
+                if not preflight["compatible"]:
+                    row.update(_incomplete_suggestion(entry["game_id"], preflight["reason"]))
+                    row["pipeline_metrics"] = capture_stage_metrics(
+                        row, metadata_status=metadata_status, preflight=preflight,
+                        decode_attempts=decode_attempts,
+                        reconstruction_started=reconstruction_started,
+                    )
+                    rows.append(row)
+                    save_json(report_path, _report_payload(rows, len(entries)))
+                    print(f"{entry['video_id']}: needs_review; {preflight['reason']}", flush=True)
+                    continue
                 result = None
                 for attempt in range(3):
+                    decode_attempts += 1
+                    reconstruction_started = True
                     tracker = _tracker(layout, baseline, reference, info["fps"])
+                    attempt_diagnostics.append({"attempt": attempt + 1, "status": "in_progress"})
+                    attempt_diagnostic = attempt_diagnostics[-1]
+                    attempt_started = time.perf_counter()
+                    attempt_performance = {
+                        "attempt": attempt + 1, "decoded_frames": 0, "decoded_image_bytes": 0,
+                        "decoder_wait_wall_seconds": 0.0, "detector_wall_seconds": 0.0,
+                        "identity_wall_seconds": None,
+                    }
+                    performance["attempts"].append(attempt_performance)
+
+                    def progress():
+                        attempt_performance["wall_seconds"] = time.perf_counter() - attempt_started
+                        attempt_diagnostic.update(
+                            frames_examined=tracker.frames_examined,
+                            anchor_frames=tracker.anchor_frames,
+                            maximum_filled=tracker.maximum_filled,
+                            swap_seen=tracker.swap_seen,
+                        )
+                        checkpoint("chronological_attempt_progress")
+
+                    checkpoint("chronological_attempt_started")
                     try:
                         with closing(
                             decoded_frames(
@@ -418,13 +538,16 @@ def main():
                                 use_timestamps=True,
                             )
                         ) as frames:
-                            complete = find_complete_frame(frames, tracker)
+                            complete = find_complete_frame(
+                                frames, tracker, diagnostics=attempt_performance, on_progress=progress,
+                            )
                             if complete is None:
                                 if (
                                     attempt < 2
                                     and tracker.maximum_filled >= 8
                                     and not tracker.swap_seen
                                 ):
+                                    attempt_diagnostic["status"] = "abstained"
                                     print(
                                         f"{entry['video_id']}: retry {attempt + 1}/2 "
                                         "after incomplete transition",
@@ -434,12 +557,17 @@ def main():
                                 result = _incomplete_suggestion(
                                     entry["game_id"],
                                     (
-                                        "slot_movement_after_lock"
+                                        "reciprocal_slot_artwork_movement"
+                                        if getattr(tracker, "first_movement_event", None)
+                                        else "slot_artwork_change_observed"
                                         if tracker.swap_seen
+                                        else "layout_anchor_not_observed"
+                                        if not tracker.anchor_frames
                                         else "no_observed_complete_transition"
                                     ),
                                     tracker=tracker,
                                 )
+                                attempt_diagnostic["status"] = "abstained"
                                 break
                             first_frame, completion = complete
                             sampled_frames, sampling_warnings = _sample_identity_frames(
@@ -449,11 +577,13 @@ def main():
                                 crops for crops, _ in tracker.completion_observations
                             ]
                             first_crops = first_samples[0]
+                            identity_started = time.perf_counter()
                             observations, warnings = _identity_observations(
                                 profile, layout, raw_game, tracker, first_frame,
                                 completion, sampled_frames=sampled_frames,
                                 gallery_dir=args.gallery_dir,
                             )
+                            attempt_performance["identity_wall_seconds"] = time.perf_counter() - identity_started
                             warnings.extend(sampling_warnings)
                             provenance = {
                                 "liquipedia_match_id": raw_game.get("liquipedia_match_id"),
@@ -516,21 +646,66 @@ def main():
                                 lock_event_crops=tracker.lock_event_crops,
                                 lock_events=tracker.lock_events,
                             )
+                        attempt_diagnostic["status"] = (
+                            "proposed_complete" if result.get("order_complete") else "abstained"
+                        )
                         break
-                    except (TimeoutError, RuntimeError):
+                    except (TimeoutError, RuntimeError) as exc:
+                        attempt_diagnostic.update(status="failed", failure_type=type(exc).__name__)
                         if attempt == 2:
                             raise
                         print(f"{entry['video_id']}: retry {attempt + 1}/2", flush=True)
+                    except BaseException as exc:
+                        attempt_diagnostic["status"] = (
+                            "failed" if isinstance(exc, Exception) else "interrupted"
+                        )
+                        raise
+                    finally:
+                        attempt_performance["wall_seconds"] = time.perf_counter() - attempt_started
+                        attempt_diagnostic.update(
+                            frames_examined=tracker.frames_examined,
+                            anchor_frames=tracker.anchor_frames,
+                            maximum_filled=tracker.maximum_filled,
+                            swap_seen=tracker.swap_seen,
+                        )
+                        event = getattr(tracker, "first_movement_event", None)
+                        if event is not None:
+                            if args.evidence_mode == "crops":
+                                try:
+                                    event["crops"] = _persist_movement_crops(
+                                        event, tracker.first_movement_crops,
+                                        output_dir=args.output_dir, identity=identity,
+                                    )
+                                except (OSError, ValueError):
+                                    event["crop_retention_failed"] = True
+                            attempt_diagnostic["first_movement_event"] = event
+                        checkpoint("chronological_attempt_finished")
                 result["source_fps"] = info["fps"]
                 row.update(result)
         except UnverifiedGameVodError as exc:
+            metadata_status = "failed"
             row.update(_incomplete_suggestion(entry["game_id"], str(exc)))
+        except VideoMetadataError as exc:
+            row.update(failed_pick_order_result(
+                game_id=entry["game_id"], reason=exc.failure_code,
+            ))
+            row["metadata_failure"] = exc.failure_code
         except Exception as exc:
             row.update(
                 failed_pick_order_result(
                     game_id=entry["game_id"], reason=type(exc).__name__
                 )
             )
+        finally:
+            if not metadata_stage_completed:
+                performance["metadata_wall_seconds"] = time.perf_counter() - metadata_started
+                metadata_status = "failed"
+                checkpoint("metadata_failed")
+        row["pipeline_metrics"] = capture_stage_metrics(
+            row, metadata_status=metadata_status, preflight=preflight,
+            decode_attempts=decode_attempts,
+            reconstruction_started=reconstruction_started,
+        )
         rows.append(row)
         save_json(report_path, _report_payload(rows, len(entries)))
         detail = (

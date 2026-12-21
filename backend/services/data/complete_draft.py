@@ -6,12 +6,14 @@ Visual completeness is a review candidate, never automatic pick-lock confirmatio
 from __future__ import annotations
 
 from collections import deque
+import hashlib
 from itertools import permutations
 from pathlib import Path
 import queue
 import re
 import subprocess
 import threading
+import time
 
 import cv2
 import numpy as np
@@ -97,6 +99,9 @@ class CompletionTracker:
             layout.get("completion", {}).get("freeze_first_lock", False)
         )
         self.history = {}
+        self.history_locations = {}
+        self.first_movement_event = None
+        self.first_movement_crops = {}
         self.previous = {}
         self.previous_complete = None
         self.incomplete_seen = False
@@ -307,16 +312,51 @@ class CompletionTracker:
                 for other, ref in self.history.items()
                 if other != slot and other.split("_")[0] == slot.split("_")[0]
             ]
-            if own is not None and any(
-                score > 0.9
-                and score > own_score + 0.2
-                and other in filled
-                and similarity(filled[other], own) > 0.9
-                and similarity(filled[other], own)
-                > similarity(filled[other], self.history[other]) + 0.2
-                for other, score in moved
-            ):
-                self.swap_seen = True
+            if own is not None:
+                for other, score in moved:
+                    if (
+                        score > 0.9
+                        and score > own_score + 0.2
+                        and other in filled
+                        and similarity(filled[other], own) > 0.9
+                        and similarity(filled[other], own)
+                        > similarity(filled[other], self.history[other]) + 0.2
+                    ):
+                        self.swap_seen = True
+                        if self.first_movement_event is None:
+                            self.first_movement_event = {
+                                "kind": "reciprocal_slot_artwork_movement",
+                                "source_time_sec": float(time_sec),
+                                "observation_index": self.frames_examined,
+                                "observation_index_basis": "capture_attempt_1_based",
+                                "source_frame_sha256": hashlib.sha256(frame.tobytes()).hexdigest(),
+                                "source_frame_shape": list(frame.shape),
+                                "slots": [slot, other],
+                                "history": {
+                                    name: dict(self.history_locations.get(name, {}))
+                                    for name in (slot, other)
+                                },
+                                "scores": {
+                                    "slot_to_own_history": own_score,
+                                    "slot_to_other_history": score,
+                                    "other_to_slot_history": similarity(filled[other], own),
+                                    "other_to_own_history": similarity(filled[other], self.history[other]),
+                                },
+                                "thresholds": {
+                                    "cross_similarity_min_exclusive": 0.9,
+                                    "cross_over_own_margin_min_exclusive": 0.2,
+                                    "history_update_similarity_min_exclusive": 0.99,
+                                },
+                                "anchor_score": anchor,
+                                "anchor_threshold": self.layout.get("completion", {}).get("anchor_threshold", 0.65),
+                                "lock_geometry_accepted": bool(geometry_ok),
+                                "accepted_lock_proof": False,
+                                "crops": [],
+                            }
+                            self.first_movement_crops = {
+                                slot: observed.copy(), other: filled[other].copy(),
+                            }
+                        break
         stable = len(filled) == 10 and geometry_ok and all(
             slot in self.previous
             and np.mean(
@@ -376,6 +416,10 @@ class CompletionTracker:
                 and similarity(observed, self.previous[slot]) > 0.99
             ):
                 self.history[slot] = observed.copy()
+                self.history_locations[slot] = {
+                    "source_time_sec": float(time_sec),
+                    "observation_index": self.frames_examined,
+                }
         self.previous = filled
         self.previous_complete = (
             (frame.copy(), time_sec) if len(filled) == 10 and geometry_ok else None
@@ -670,10 +714,29 @@ def collect_last_stable_role_observations(
     return last_stable
 
 
-def find_complete_frame(frames, tracker):
+def find_complete_frame(frames, tracker, *, diagnostics=None, on_progress=None):
     """Return the first validated complete frame without writing it to disk."""
-    for frame, timestamp in frames:
+    iterator = iter(frames)
+    while True:
+        started = time.perf_counter()
+        try:
+            frame, timestamp = next(iterator)
+        except StopIteration:
+            break
+        finally:
+            if diagnostics is not None:
+                diagnostics["decoder_wait_wall_seconds"] += time.perf_counter() - started
+        if diagnostics is not None:
+            diagnostics["decoded_frames"] += 1
+            diagnostics["decoded_image_bytes"] += frame.nbytes
+            diagnostics.setdefault("first_source_time_sec", float(timestamp))
+            diagnostics["last_source_time_sec"] = float(timestamp)
+        started = time.perf_counter()
         result = tracker.observe(frame, timestamp)
+        if diagnostics is not None:
+            diagnostics["detector_wall_seconds"] += time.perf_counter() - started
+        if on_progress is not None and tracker.frames_examined % 300 == 0:
+            on_progress()
         if result is not None:
             return result
         if tracker.swap_seen:

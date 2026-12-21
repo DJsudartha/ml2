@@ -54,9 +54,10 @@ The backend exposes draft recommendation routes under `/draft`, including:
 - `POST /draft/recommend-picks`
 - `POST /draft/advise-picks`
 
-It also serves `GET /`, `GET /health` and `GET /draft` (an endpoint listing). These
-routes score candidates with the contextual MVP scorer and its committed serving
-artifact; they do not load or train an XGBoost model. See
+The four `POST` routes above score candidates with the contextual MVP scorer and its
+committed serving artifact; they do not load or train an XGBoost model. The `GET`
+routes do no scoring: `GET /` and `GET /health` report status, and `GET /draft` lists
+the four `POST` paths. See
 [docs/backend-recommendation-mvp.md](docs/backend-recommendation-mvp.md). The
 XGBoost ranker and training modules remain in `backend/` for scripts and legacy callers.
 

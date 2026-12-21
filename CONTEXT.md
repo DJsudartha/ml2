@@ -57,8 +57,10 @@ with two members.
 _Avoid_: Pick slot, pick phase
 
 **Strict turn**:
-The request mode in which a state that does not match the current canonical draft
-prefix is rejected instead of previewed for the requested side.
+The request mode (default on) that requires the requested side to be the side on turn
+and, for picks, the current phase's bans to be complete. With it off, the API may
+preview a pick for the other side or accept incomplete bans. A state that is not a
+canonical draft prefix, or that repeats a hero, is rejected either way.
 _Avoid_: Validation flag
 
 **Serving artifact**:

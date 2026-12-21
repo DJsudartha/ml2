@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -20,33 +21,117 @@ class UnverifiedGameVodError(ValueError):
     pass
 
 
-def video_info(url: str) -> dict[str, Any]:
+class VideoMetadataError(RuntimeError):
+    """Metadata failure represented by a safe, bounded category."""
+
+    def __init__(
+        self,
+        failure_code: str,
+        *,
+        http_status: int | None = None,
+        retry_count: int | None = None,
+    ) -> None:
+        self.failure_code = failure_code
+        self.http_status = http_status
+        self.retry_count = retry_count
+        super().__init__(f"Video metadata failed ({failure_code})")
+
+
+def _metadata_failure_details(message: str | bytes | None) -> tuple[str, int | None]:
+    if isinstance(message, bytes):
+        message = message.decode("utf-8", errors="replace")
+    folded = str(message or "").casefold()
+    status_match = re.search(r"\bhttp(?:\s+error)?\s+(\d{3})\b", folded)
+    status = int(status_match.group(1)) if status_match else None
+
+    if "no module named yt_dlp" in folded or "modulenotfounderror" in folded:
+        return "extractor_dependency_missing", None
+    if status == 429 or "too many requests" in folded:
+        return "rate_limited", status or 429
+    if any(marker in folded for marker in (
+        "private video", "video is private", "video unavailable", "video is unavailable",
+        "video has been removed", "video was removed", "video is no longer available",
+    )):
+        return "video_unavailable", status
+    if status == 403:
+        return "http_forbidden", status
+    if status == 401:
+        return "http_unauthorized", status
+    if status == 404:
+        return "video_unavailable", status
+    if status is not None and status >= 400:
+        return "http_error", status
+    if any(marker in folded for marker in (
+        "getaddrinfo", "failed to resolve", "name resolution",
+        "connection refused", "connection reset", "network is unreachable",
+        "network unreachable", "temporary failure in name resolution",
+        "no such host", "name or service not known", "getaddrinfo failed",
+        "connection aborted", "connection timed out", "winerror 10060",
+        "winerror 10061", "max retries exceeded", "unable to connect",
+        "ssl error", "tls handshake", "certificate verify failed",
+        "timed out", "timeout", "remote end closed connection",
+    )):
+        return "network_failure", None
+    if any(marker in folded for marker in (
+        "unable to extract", "unsupported url", "extractor error",
+    )):
+        return "metadata_extraction_failure", None
+    return "unknown_metadata_failure", None
+
+
+def video_info(url: str, *, retries: int = 1) -> dict[str, Any]:
+    if not isinstance(retries, int) or retries < 0:
+        raise ValueError("Metadata retries must be a nonnegative integer")
+    retry_count = 0 if retries == 0 else None
+    command = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--ignore-config",
+        "--dump-single-json",
+        "--skip-download",
+        "--no-warnings",
+        "--socket-timeout",
+        "15",
+        "--retries",
+        str(retries),
+        "--extractor-retries",
+        str(retries),
+        "--no-playlist",
+        "-f",
+        "bestvideo[height<=720][protocol=m3u8_native][vcodec^=avc1]/"
+        "bestvideo[height<=720][protocol=m3u8_native]/bestvideo[height<=720]",
+        url,
+    ]
     try:
         result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "yt_dlp",
-                "--dump-single-json",
-                "--skip-download",
-                "--no-warnings",
-                "--socket-timeout",
-                "15",
-                "--retries",
-                "1",
-                "--no-playlist",
-                "-f",
-                "bestvideo[height<=720][protocol=m3u8_native][vcodec^=avc1]/"
-                "bestvideo[height<=720][protocol=m3u8_native]/bestvideo[height<=720]",
-                url,
-            ],
+            command,
             capture_output=True,
             timeout=60,
             check=True,
         )
-        return json.loads(result.stdout)
-    except (subprocess.SubprocessError, json.JSONDecodeError):
-        raise RuntimeError("Video metadata unavailable within timeout") from None
+    except subprocess.TimeoutExpired:
+        raise VideoMetadataError("network_timeout", retry_count=retry_count) from None
+    except subprocess.CalledProcessError as exc:
+        code, status = _metadata_failure_details(exc.stderr or exc.output)
+        raise VideoMetadataError(
+            code, http_status=status, retry_count=retry_count
+        ) from None
+    except OSError:
+        raise VideoMetadataError(
+            "extractor_process_unavailable", retry_count=retry_count
+        ) from None
+    try:
+        metadata = json.loads(result.stdout)
+    except (json.JSONDecodeError, UnicodeDecodeError, TypeError):
+        raise VideoMetadataError(
+            "metadata_parse_failure", retry_count=retry_count
+        ) from None
+    if not isinstance(metadata, dict) or not metadata:
+        raise VideoMetadataError(
+            "metadata_parse_failure", retry_count=retry_count
+        )
+    return metadata
 
 
 def verified_vod_records(

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -12,6 +14,7 @@ import pytest
 
 from backend.scripts.extract_nine_hero_snapshots import _validate_manifest_vod_url
 from backend.scripts import extract_nine_hero_snapshots as snapshot_cli
+from backend.services.data import complete_draft_vod
 from backend.services.data.nine_hero_snapshot import (
     bind_reviewed_crop_geometry,
     observation_from_tracker,
@@ -133,9 +136,30 @@ def test_snapshot_cli_selects_stable_nine_pick_frame_and_extracts_raw_crops(tmp_
     assert report["candidate"]["candidate_readiness"] == (
         "provisional_pending_identity_and_content_checks"
     )
+    assert report["draft_reconstruction"]["status"] == "unresolved"
+    assert set(report["draft_reconstruction"]["unresolved_slots"]) == set(LOCKED)
+    assert len(report["draft_reconstruction"]["batches"]) == 7
+    assert all(
+        pick["hero"] is None and pick["status"] == "unresolved"
+        for batch in report["draft_reconstruction"]["batches"]
+        for pick in batch["picks"]
+    )
     crops = list((tmp_path / "out" / "crops").glob("*.png"))
     assert len(crops) == 9
     assert (tmp_path / "out" / "original-frame.png").is_file()
+    model_inputs = list((tmp_path / "out" / "model-inputs").glob("*.png"))
+    assert len(model_inputs) == 9
+    assert {crop["preprocessing"] for crop in report["candidate"]["crop_files"]} == {
+        report["candidate"]["preprocessing"]
+    }
+    for crop in report["candidate"]["crop_files"]:
+        processed_path = Path(crop["preprocessed_path"])
+        processed = cv2.imread(str(processed_path))
+        assert processed is not None
+        assert processed.shape == tuple(crop["preprocessed_shape"])
+        assert hashlib.sha256(processed_path.read_bytes()).hexdigest() == (
+            crop["preprocessed_sha256"]
+        )
 
 
 @pytest.mark.parametrize(
@@ -471,6 +495,279 @@ def test_public_frame_manifest_requires_synthetic_only_provenance(tmp_path):
     assert not (tmp_path / "out" / "snapshot-report.json").exists()
 
 
+def test_vod_cli_reports_blocked_source_preflight_without_access_attempt(tmp_path):
+    manifest = tmp_path / "cohort.json"
+    manifest.write_text(json.dumps({
+        "version": 3,
+        "kind": "exposed_development_capture_manifest",
+        "cohort_id": "t2_t3_reset_epoch_20261204",
+        "games": [{
+            "game_id": "blocked-game",
+            "status": "matched",
+            "video_id": "xz9CL6vGkUo",
+            "vod_url": "https://www.youtube.com/watch?v=xz9CL6vGkUo",
+        }],
+    }), encoding="utf-8")
+    output = tmp_path / "blocked-output"
+
+    result = snapshot_cli.main([
+        "--scan-vod",
+        "--manifest", str(manifest),
+        "--roster-vod-index", str(tmp_path / "unused-roster-index.json"),
+        "--game-id", "blocked-game",
+        "--media-rights-file", str(tmp_path / "unused-rights.json"),
+        "--profiles", str(tmp_path / "unused-profiles.json"),
+        "--profile-validation-report", str(tmp_path / "unused-validation.json"),
+        "--profile-derivation-report", str(tmp_path / "unused-derivation.json"),
+        "--start-sec", "120",
+        "--output-dir", str(output),
+    ])
+
+    assert result == 1
+    report = json.loads(
+        (output / "nine-hero-snapshot-failure.json").read_text("utf-8")
+    )
+    assert report["failure_category"] == "no_retry_access_denial"
+    assert report["access_attempt_count"] == 0
+    assert report["retry_count"] == 0
+    assert report["retry_limit"] == 0
+    assert "vod_url" not in report
+
+
+
+def test_video_metadata_error_classifies_rate_limit_and_disables_retries(monkeypatch):
+    captured = {}
+
+    def failed(command, **kwargs):
+        captured["command"] = command
+        raise subprocess.CalledProcessError(
+            1, command, stderr=b"ERROR: HTTP Error 429: Too Many Requests"
+        )
+
+    monkeypatch.setattr(complete_draft_vod.subprocess, "run", failed)
+
+    with pytest.raises(complete_draft_vod.VideoMetadataError) as caught:
+        complete_draft_vod.video_info(
+            "https://example.invalid/?token=SECRET_SENTINEL", retries=0
+        )
+
+    assert caught.value.failure_code == "rate_limited"
+    assert caught.value.http_status == 429
+    assert "SECRET_SENTINEL" not in repr(caught.value)
+    assert captured["command"][captured["command"].index("--retries") + 1] == "0"
+    assert captured["command"][
+        captured["command"].index("--extractor-retries") + 1
+    ] == "0"
+
+def test_recognition_context_uses_module_level_pinned_model_file_registry(tmp_path, monkeypatch):
+    from backend.services.data import hero_vision_recognition
+
+    model_dir = tmp_path / "pinned-model"
+    model_dir.mkdir()
+    for name in hero_vision_recognition.MODEL_FILES:
+        (model_dir / name).write_bytes(b"synthetic pinned file")
+    roster_path = tmp_path / "independent-roster.json"
+    roster_path.write_text(json.dumps({
+        "game_id": "synthetic-game",
+        "provenance_type": "independent_final_roster",
+        "source_url": "https://example.test/match",
+        "teams": {
+            "blue": ["A", "B", "C", "D", "E"],
+            "red": ["F", "G", "H", "I", "J"],
+        },
+    }), encoding="utf-8")
+    gallery_manifest = tmp_path / "gallery-manifest.json"
+    gallery_manifest.write_text("{}", encoding="utf-8")
+    engine = SimpleNamespace(
+        engine_id="pinned-test-engine",
+        model_revision="pinned-test-revision",
+        artifact_signature="pinned-test-signature",
+        preprocessing="test-preprocessing",
+    )
+    monkeypatch.setattr(
+        snapshot_cli, "validate_gallery_release", lambda *_args: {"release_id": "test"}
+    )
+    monkeypatch.setattr(
+        hero_vision_recognition.HeroVisionEngine,
+        "from_local_model",
+        classmethod(lambda _cls, _path: engine),
+    )
+    args = SimpleNamespace(
+        game_id="synthetic-game",
+        final_roster_json=roster_path,
+        hero_vision_model_dir=model_dir,
+        gallery_manifest=gallery_manifest,
+        gallery_dir=tmp_path / "gallery",
+    )
+
+    context = snapshot_cli._load_recognition_context(args)
+
+    assert context["engine"] is engine
+    assert context["blocker"] is None
+    assert context["recognition_contract"]["engine_id"] == "pinned-test-engine"
+    assert set(context["recognition_contract"]["model_file_sha256"]) == set(
+        hero_vision_recognition.MODEL_FILES
+    )
+
+
+def test_missing_hero_vision_runtime_becomes_explicit_review_blocker(tmp_path, monkeypatch):
+    from backend.services.data import hero_vision_recognition
+
+    model_dir = tmp_path / "pinned-model"
+    model_dir.mkdir()
+    for name in hero_vision_recognition.MODEL_FILES:
+        (model_dir / name).write_bytes(b"synthetic pinned file")
+    roster_path = tmp_path / "independent-roster.json"
+    roster_path.write_text(json.dumps({
+        "game_id": "synthetic-game",
+        "provenance_type": "independent_final_roster",
+        "source_url": "https://example.test/match",
+        "teams": {
+            "blue": ["A", "B", "C", "D", "E"],
+            "red": ["F", "G", "H", "I", "J"],
+        },
+    }), encoding="utf-8")
+    gallery_manifest = tmp_path / "gallery-manifest.json"
+    gallery_manifest.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        snapshot_cli, "validate_gallery_release", lambda *_args: {"release_id": "test"}
+    )
+    def no_onnxruntime(_cls, _path):
+        raise ModuleNotFoundError("onnxruntime")
+    monkeypatch.setattr(
+        hero_vision_recognition.HeroVisionEngine,
+        "from_local_model",
+        classmethod(no_onnxruntime),
+    )
+    args = SimpleNamespace(
+        game_id="synthetic-game",
+        final_roster_json=roster_path,
+        hero_vision_model_dir=model_dir,
+        gallery_manifest=gallery_manifest,
+        gallery_dir=tmp_path / "gallery",
+    )
+
+    context = snapshot_cli._load_recognition_context(args)
+
+    assert context["engine"] is None
+    assert context["blocker"] == "recognition_runtime_unavailable:ModuleNotFoundError"
+    assert context["final_rosters"]["blue"] == ["A", "B", "C", "D", "E"]
+
+
+@pytest.mark.parametrize(
+    ("stderr", "stdout", "exit_code", "expected_category", "expected_status"),
+    [
+        ("ERROR: HTTP Error 429: Too Many Requests SECRET_SENTINEL", "", 1, "rate_limited", 429),
+        ("ERROR: HTTP Error 403: Forbidden SECRET_SENTINEL", "", 1, "http_forbidden", 403),
+        ("ERROR: [youtube] abc: Video unavailable. This video is private SECRET_SENTINEL", "", 1, "video_unavailable", None),
+        ("ERROR: HTTP Error 404: Not Found SECRET_SENTINEL", "", 1, "video_unavailable", 404),
+        ("ERROR: HTTP Error 503: Service Unavailable SECRET_SENTINEL", "", 1, "http_error", 503),
+        ("ERROR: DNS lookup failed: getaddrinfo failed SECRET_SENTINEL", "", 1, "network_failure", None),
+        ("ModuleNotFoundError: No module named 'yt_dlp' SECRET_SENTINEL", "", 1, "extractor_dependency_missing", None),
+        ("", "malformed metadata SECRET_SENTINEL", 0, "metadata_parse_failure", None),
+    ],
+    ids=["rate-limit", "forbidden", "private-video", "not-found", "http-503", "network", "missing-dependency", "invalid-json"],
+)
+def test_snapshot_scan_cli_reports_safe_metadata_failure_without_retry_or_leak(
+    tmp_path, monkeypatch, stderr, stdout, exit_code, expected_category, expected_status
+):
+    fake_root = tmp_path / "fake-extractor"
+    package = fake_root / "yt_dlp"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    args_file = tmp_path / "extractor-args.txt"
+    (package / "__main__.py").write_text(
+        "import os, sys\n"
+        "with open(os.environ['FAKE_YTDLP_ARGS'], 'w', encoding='utf-8') as out:\n"
+        "    out.write('\\n'.join(sys.argv[1:]))\n"
+        "sys.stdout.write(os.environ.get('FAKE_YTDLP_STDOUT', ''))\n"
+        "sys.stderr.write(os.environ.get('FAKE_YTDLP_ERROR', ''))\n"
+        "raise SystemExit(int(os.environ.get('FAKE_YTDLP_EXIT', '0')))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FAKE_YTDLP_ARGS", str(args_file))
+    monkeypatch.setenv("FAKE_YTDLP_ERROR", stderr)
+    monkeypatch.setenv("FAKE_YTDLP_STDOUT", stdout)
+    monkeypatch.setenv("FAKE_YTDLP_EXIT", str(exit_code))
+    python_path = [str(fake_root), str(REPO)]
+    if os.environ.get("PYTHONPATH"):
+        python_path.append(os.environ["PYTHONPATH"])
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(python_path))
+
+    game_id = "MPLIDS18PL_SYNTHETIC.json::series1::game1::1"
+    entry = {
+        "game_id": game_id,
+        "status": "matched",
+        "video_id": "abcdefghijk",
+        "vod_url": "https://www.youtube.com/watch?v=abcdefghijk",
+        "source_id": "mpl_indonesia",
+        "source_payload_sha256": "synthetic-source-hash",
+        "layout_id": "test-layout",
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps({
+        "version": 3,
+        "kind": "exposed_development_capture_manifest",
+        "cohort_id": "t2_t3_reset_epoch_20261204",
+        "games": [entry],
+    }), encoding="utf-8")
+    roster_path = tmp_path / "roster-index.json"
+    roster_path.write_text(json.dumps({
+        "kind": "development_roster_and_vod_projection",
+        "cohort_id": "dev-cross-region-20261204",
+        "records": [{
+            "video_id": entry["video_id"],
+            "source_payload_sha256": entry["source_payload_sha256"],
+        }],
+    }), encoding="utf-8")
+    rights_path = tmp_path / "rights.json"
+    rights_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        snapshot_cli,
+        "load_vod_sources",
+        lambda *_args: {"sources": [{
+            "source_id": "mpl_indonesia", "channel_id": "approved-channel",
+        }]},
+    )
+    monkeypatch.setattr(snapshot_cli, "require_media_rights", lambda *_args: {})
+    args = SimpleNamespace(
+        duration_sec=300.0,
+        start_sec=0.0,
+        recognition_cooldown_sec=1.5,
+        manifest=manifest_path,
+        game_id=game_id,
+        roster_vod_index=roster_path,
+        source_registry=tmp_path / "source-registry.json",
+        media_rights_file=rights_path,
+        profiles=tmp_path / "profiles.json",
+        profile_validation_report=tmp_path / "profile-validation.json",
+        profile_derivation_report=tmp_path / "profile-derivation.json",
+        profile_assets_root=None,
+        manual_layout_id=None,
+        final_roster_json=None,
+        hero_vision_model_dir=None,
+        gallery_manifest=None,
+        gallery_dir=None,
+        hero_icon_dir=None,
+        output_dir=tmp_path / "scan-output",
+    )
+
+    assert snapshot_cli.run_authorized_vod_scan(args) == 1
+
+    receipt_path = args.output_dir / "nine-hero-snapshot-failure.json"
+    receipt_text = receipt_path.read_text("utf-8")
+    receipt = json.loads(receipt_text)
+    extractor_args = args_file.read_text("utf-8").splitlines()
+    assert receipt["failure_category"] == expected_category
+    assert receipt["http_status"] == expected_status
+    assert receipt["retry_count"] == 0
+    assert receipt["retry_count_status"] == "known"
+    assert receipt["retry_limit"] == 0
+    assert "SECRET_SENTINEL" not in receipt_text
+    assert "--ignore-config" in extractor_args
+    assert extractor_args[extractor_args.index("--retries") + 1] == "0"
+    assert extractor_args[extractor_args.index("--extractor-retries") + 1] == "0"
+
 def test_tracker_adapter_does_not_claim_unknown_slot_content_is_unobstructed():
     class Tracker:
         layout_state = None
@@ -525,6 +822,124 @@ def test_vod_scan_wrapper_cleans_intermediate_source_frames(tmp_path, monkeypatc
     assert result == 23
     assert not observed["directory"].exists()
     assert not list(args.output_dir.iterdir())
+
+
+def test_authorized_scan_switches_to_late_sampling_after_seven_visible_slots(
+    tmp_path, monkeypatch
+):
+    baseline_path = tmp_path / "baseline.png"
+    write_frame(baseline_path)
+    profiles_path = tmp_path / "profiles.json"
+    profiles_path.write_text(json.dumps({
+        "test-layout": {"placeholder_frame": str(baseline_path)},
+    }), encoding="utf-8")
+    manifest_path = tmp_path / "authorized-manifest.json"
+    manifest_path.write_text("{}", encoding="utf-8")
+    roster_index_path = tmp_path / "roster-index.json"
+    roster_index_path.write_text("{}", encoding="utf-8")
+    rights_path = tmp_path / "rights.json"
+    rights_path.write_text("{}", encoding="utf-8")
+    profile_review_path = tmp_path / "profile-review.json"
+    derivation_path = tmp_path / "derivation.json"
+    entry = {
+        "game_id": "synthetic-authorized-game",
+        "video_id": "synthetic-video",
+        "vod_url": "https://example.test/synthetic-video",
+        "source_id": "synthetic-source",
+        "source_payload_sha256": "synthetic-hash",
+        "layout_id": "test-layout",
+    }
+    monkeypatch.setattr(snapshot_cli, "_manifest_entry", lambda *_args: entry)
+    monkeypatch.setattr(snapshot_cli, "_validate_manifest_vod_url", lambda *_args: {})
+    monkeypatch.setattr(snapshot_cli, "_roster_record", lambda *_args: {})
+    monkeypatch.setattr(
+        snapshot_cli,
+        "load_vod_sources",
+        lambda *_args: {"sources": [{"source_id": "synthetic-source",
+                                      "channel_id": "synthetic-channel"}]},
+    )
+    monkeypatch.setattr(snapshot_cli, "require_media_rights", lambda *_args: {})
+    monkeypatch.setattr(snapshot_cli, "video_info", lambda *_args, **_kwargs: {
+        "id": "synthetic-video",
+        "channel_id": "synthetic-channel",
+        "duration": 4.0,
+        "fps": 30.0,
+    })
+    monkeypatch.setattr(snapshot_cli, "verify_game_video", lambda *_args: {})
+    monkeypatch.setattr(snapshot_cli, "bind_reviewed_crop_geometry", lambda *_args: {})
+    monkeypatch.setattr(snapshot_cli, "profile_with_asset_root", lambda profile, _root: profile)
+    monkeypatch.setattr(
+        snapshot_cli,
+        "capture_tracker",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            observe=lambda *_observe_args: None,
+            anchor_frames=0,
+            maximum_filled=0,
+            swap_seen=False,
+        ),
+    )
+    monkeypatch.setattr(snapshot_cli.shutil, "which", lambda _name: "synthetic-ffmpeg")
+    monkeypatch.setattr(
+        snapshot_cli,
+        "_decode_command",
+        lambda _info, start, duration, *, sample_fps: [sample_fps, start, duration],
+    )
+
+    def synthetic_frames(command, *, fps, start_sec, use_timestamps):
+        sample_fps, start, duration = command
+        index = 0
+        while start + index / sample_fps < start + duration:
+            timestamp = start + index / sample_fps
+            yield np.zeros((80, 220, 3), dtype=np.uint8), timestamp
+            index += 1
+
+    monkeypatch.setattr(snapshot_cli, "decoded_frames", synthetic_frames)
+
+    def synthetic_observation(_tracker, _frame, timestamp, *, profile_id):
+        visible = LOCKED[:7] if timestamp >= 0.5 else []
+        return ({
+            "timestamp_sec": timestamp,
+            "profile_id": profile_id,
+            "geometry_validated": False,
+            "locked_slots": [],
+            "visible_hero_slots": visible,
+            "obstructed_slots": None,
+            "r5_locked": None,
+            "pre_swap_confirmed": False,
+        }, {})
+
+    monkeypatch.setattr(snapshot_cli, "observation_from_tracker", synthetic_observation)
+    args = SimpleNamespace(
+        duration_sec=2.0,
+        start_sec=0.0,
+        recognition_cooldown_sec=1.5,
+        manifest=manifest_path,
+        game_id=entry["game_id"],
+        roster_vod_index=roster_index_path,
+        source_registry=tmp_path / "source-registry.json",
+        media_rights_file=rights_path,
+        profiles=profiles_path,
+        profile_validation_report=profile_review_path,
+        profile_derivation_report=derivation_path,
+        profile_assets_root=None,
+        manual_layout_id=None,
+        final_roster_json=None,
+        hero_vision_model_dir=None,
+        gallery_manifest=None,
+        gallery_dir=None,
+        hero_icon_dir=None,
+        output_dir=tmp_path / "scan-output",
+    )
+
+    result = snapshot_cli.run_authorized_vod_scan(args)
+
+    assert result == 1
+    report = json.loads((args.output_dir / "nine-hero-snapshot-report.json").read_text("utf-8"))
+    windows = report["search"]["evaluated_windows"]
+    assert [window["sample_fps"] for window in windows] == [2.0, 8.0, 8.0]
+    assert windows[0]["window_end_reason"] == "late_draft_sampling_upshift"
+    assert report["sampling"]["late_draft_started_at_sec"] == 0.5
+    assert report["search"]["stop_reason"] == "authorized_footage_exhausted"
 
 
 def test_reconstruction_rejects_unknown_identity():
@@ -598,3 +1013,200 @@ def test_reconstruction_rejects_duplicate_or_incomplete_physical_mapping():
         reconstruct_seven_batches(observed, rosters, slot_mapping=duplicate)
     with pytest.raises(ValueError, match="cover every physical slot"):
         reconstruct_seven_batches(observed, rosters, slot_mapping=incomplete)
+
+
+
+def _write_manifest(tmp_path, rows, *, search=None):
+    manifest = tmp_path / "search-frames.json"
+    payload = {
+        "schema_version": 1,
+        "game_id": "synthetic-search-game",
+        "source_provenance": SYNTHETIC_PROVENANCE,
+        "layout_profile": {"profile_id": "test-layout", "slot_mapping": MAPPING,
+                           "slot_bounds": BOUNDS},
+        "observations": rows,
+    }
+    if search is not None:
+        payload["search"] = search
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    return manifest
+
+
+def test_snapshot_cli_extends_search_and_continues_after_rejected_frame(tmp_path):
+    rows = []
+    for timestamp, changes in (
+        (4.5, {"obstructed_slots": ["blue_pick5"]}),
+        (10.0, {}),
+        (10.5, {}),
+    ):
+        path = tmp_path / f"frame-{str(timestamp).replace('.', '-')}.png"
+        write_frame(path)
+        item = observation(timestamp)
+        item["frame_path"] = str(path)
+        item.update(changes)
+        rows.append(item)
+    manifest = _write_manifest(tmp_path, rows, search={
+        "start_sec": 0.0,
+        "initial_window_sec": 5.0,
+        "extension_window_sec": 5.0,
+        "authorized_end_sec": 11.0,
+    })
+
+    result = run_cli(manifest, tmp_path / "out")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads((tmp_path / "out" / "snapshot-report.json").read_text("utf-8"))
+    assert report["candidate"]["timestamp_sec"] == 10.5
+    assert report["search"]["windows"] == [
+        {"start_sec": 0.0, "end_sec": 5.0},
+        {"start_sec": 5.0, "end_sec": 10.0},
+        {"start_sec": 10.0, "end_sec": 11.0},
+    ]
+    assert report["search"]["rejected_observation_count"] >= 1
+    assert report["search"]["stop_reason"] == "authorized_footage_exhausted"
+
+
+def test_snapshot_cli_replays_interval_before_verified_r5_lock(tmp_path):
+    committed = observation(12.0, r5_locked=True)
+    committed["frame_path"] = str(tmp_path / "r5-committed.png")
+    committed["r5_state_evidence"] = {
+        "status": "verified_committed",
+        "evidence_source": "synthetic_tracker_placeholder_and_persistence_state",
+        "verified": True,
+        "placeholder_observed": True,
+        "stable_lock_event": True,
+        "hero_art_visible": True,
+    }
+    write_frame(Path(committed["frame_path"]))
+    backward = []
+    for timestamp in (9.125, 10.0, 10.5, 11.0, 11.5, 11.875):
+        path = tmp_path / f"backward-{str(timestamp).replace('.', '-')}.png"
+        write_frame(path)
+        item = observation(
+            timestamp,
+            obstruction=["blue_pick5"] if timestamp == 9.125 else (),
+        )
+        item["frame_path"] = str(path)
+        backward.append(item)
+    manifest = _write_manifest(tmp_path, [committed], search={
+        "start_sec": 0.0,
+        "initial_window_sec": 5.0,
+        "extension_window_sec": 5.0,
+        "authorized_end_sec": 12.0,
+        "backward_search": {
+            "start_sec": 9.0,
+            "end_sec": 12.0,
+            "sample_fps": 8.0,
+            "observations": backward,
+        },
+    })
+
+    result = run_cli(manifest, tmp_path / "out")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads((tmp_path / "out" / "snapshot-report.json").read_text("utf-8"))
+    assert report["candidate"]["timestamp_sec"] == 10.5
+    assert report["candidate"]["r5_committed"] is False
+    assert report["search"]["backward_search"] == {
+        "performed": True,
+        "start_sec": 9.0,
+        "end_sec": 12.0,
+        "sample_fps": 8.0,
+        "observations_examined": 6,
+        "coverage_complete": True,
+    }
+    assert report["search"]["stop_reason"] == "verified_draft_end_after_backward_search"
+
+
+def test_snapshot_cli_does_not_claim_r5_end_after_truncated_backward_search(tmp_path):
+    committed = observation(12.0, r5_locked=True)
+    committed_path = tmp_path / "r5-committed.png"
+    write_frame(committed_path)
+    committed["frame_path"] = str(committed_path)
+    committed["r5_state_evidence"] = {
+        "status": "verified_committed",
+        "evidence_source": "synthetic_tracker_placeholder_and_persistence_state",
+        "verified": True,
+        "placeholder_observed": True,
+        "stable_lock_event": True,
+        "hero_art_visible": True,
+    }
+    backward = []
+    for timestamp in (10.0, 10.5):
+        path = tmp_path / f"truncated-backward-{str(timestamp).replace('.', '-')}.png"
+        write_frame(path)
+        item = observation(timestamp)
+        item["frame_path"] = str(path)
+        backward.append(item)
+    manifest = _write_manifest(tmp_path, [committed], search={
+        "start_sec": 0.0,
+        "initial_window_sec": 5.0,
+        "extension_window_sec": 5.0,
+        "authorized_end_sec": 12.0,
+        "backward_search": {
+            "start_sec": 9.0,
+            "end_sec": 12.0,
+            "sample_fps": 8.0,
+            "observations": backward,
+        },
+    })
+
+    result = run_cli(manifest, tmp_path / "out")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads((tmp_path / "out" / "snapshot-report.json").read_text("utf-8"))
+    assert report["search"]["backward_search"]["coverage_complete"] is False
+    assert report["search"]["coverage_complete"] is False
+    assert report["search"]["acquisition_error_reason"] == "backward_r5_interval_incomplete"
+    assert report["search"]["stop_reason"] == "acquisition_error"
+
+
+def test_snapshot_cli_does_not_claim_exhaustion_for_truncated_search_window(tmp_path):
+    frames = []
+    for timestamp in (2.0, 2.5):
+        path = tmp_path / f"partial-{str(timestamp).replace('.', '-')}.png"
+        write_frame(path)
+        item = observation(timestamp)
+        item["frame_path"] = str(path)
+        item["r5_locked"] = None
+        item["r5_state_evidence"] = {"status": "unknown", "verified": False}
+        frames.append(item)
+    manifest = _write_manifest(tmp_path, frames, search={
+        "start_sec": 0.0,
+        "initial_window_sec": 5.0,
+        "extension_window_sec": 5.0,
+        "authorized_end_sec": 5.0,
+        "sample_fps": 2.0,
+    })
+
+    result = run_cli(manifest, tmp_path / "out")
+
+    assert result.returncode == 1
+    report = json.loads((tmp_path / "out" / "snapshot-report.json").read_text("utf-8"))
+    assert report["search"]["stop_reason"] == "acquisition_error"
+    assert report["search"]["coverage_complete"] is False
+    assert report["search"]["acquisition_error_reason"] == "evaluated_frames_end_before_search_boundary"
+
+def test_snapshot_cli_reports_footage_exhaustion_without_claiming_draft_end(tmp_path):
+    frames = []
+    for timestamp in (2.0, 2.5):
+        path = tmp_path / f"unknown-{str(timestamp).replace('.', '-')}.png"
+        write_frame(path)
+        item = observation(timestamp)
+        item["frame_path"] = str(path)
+        item["r5_locked"] = None
+        item["r5_state_evidence"] = {"status": "unknown", "verified": False}
+        frames.append(item)
+    manifest = _write_manifest(tmp_path, frames, search={
+        "start_sec": 0.0,
+        "initial_window_sec": 1.0,
+        "extension_window_sec": 1.0,
+        "authorized_end_sec": 3.0,
+    })
+
+    result = run_cli(manifest, tmp_path / "out")
+
+    assert result.returncode == 1
+    report = json.loads((tmp_path / "out" / "snapshot-report.json").read_text("utf-8"))
+    assert report["search"]["stop_reason"] == "authorized_footage_exhausted"
+    assert report["search"]["verified_draft_end"] is False

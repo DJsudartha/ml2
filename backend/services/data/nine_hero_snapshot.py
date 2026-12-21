@@ -18,6 +18,10 @@ import cv2
 import numpy as np
 
 from backend.services.data.complete_draft import resolve_slot_mapping
+from backend.services.data.hero_vision_recognition import (
+    PREPROCESS_VERSION,
+    hero_vision_preprocessed_preview,
+)
 from backend.services.modeling.pick_constants import PICK_BATCHES
 
 ALL_LOGICAL_SLOTS = {
@@ -223,6 +227,92 @@ def _observation_rejections(
     elif valid_events and any(event["stable_through_sec"] > timestamp for event in events):
         reasons.append("lock_event_after_candidate_frame")
     return sorted(set(reasons))
+
+
+def plan_snapshot_search_windows(
+    start_sec: float,
+    authorized_end_sec: float,
+    initial_window_sec: float,
+    extension_window_sec: float,
+) -> list[dict[str, float]]:
+    """Partition one authorized game interval into sequential bounded decode windows."""
+    values = (start_sec, authorized_end_sec, initial_window_sec, extension_window_sec)
+    if any(isinstance(value, bool) or not isinstance(value, (int, float))
+           or not math.isfinite(value) for value in values):
+        raise ValueError("Snapshot search bounds must be finite numbers")
+    if start_sec < 0 or authorized_end_sec <= start_sec:
+        raise ValueError("Authorized footage bounds must form a positive interval")
+    if initial_window_sec <= 0 or extension_window_sec <= 0:
+        raise ValueError("Snapshot search windows must be positive")
+    windows = []
+    current = float(start_sec)
+    duration = float(initial_window_sec)
+    while current < authorized_end_sec:
+        end = min(float(authorized_end_sec), current + duration)
+        if end <= current:
+            raise ValueError("Snapshot search window failed to advance")
+        windows.append({"start_sec": current, "end_sec": end})
+        current = end
+        duration = float(extension_window_sec)
+    return windows
+
+
+def search_window_coverage_complete(
+    start_sec: float,
+    end_sec: float,
+    first_evaluated_timestamp_sec: float | None,
+    last_evaluated_timestamp_sec: float | None,
+    sample_fps: float,
+) -> bool:
+    """Require samples near both boundaries before claiming a window was searched."""
+    values = (start_sec, end_sec, sample_fps)
+    if any(
+        isinstance(value, bool) or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        for value in values
+    ) or sample_fps <= 0 or end_sec <= start_sec:
+        raise ValueError("Search-window coverage bounds and sample rate must be positive and finite")
+    if (
+        first_evaluated_timestamp_sec is None
+        or last_evaluated_timestamp_sec is None
+        or isinstance(first_evaluated_timestamp_sec, bool)
+        or isinstance(last_evaluated_timestamp_sec, bool)
+        or not isinstance(first_evaluated_timestamp_sec, (int, float))
+        or not isinstance(last_evaluated_timestamp_sec, (int, float))
+        or not math.isfinite(first_evaluated_timestamp_sec)
+        or not math.isfinite(last_evaluated_timestamp_sec)
+        or last_evaluated_timestamp_sec < first_evaluated_timestamp_sec
+    ):
+        return False
+    boundary_tolerance_sec = 1.5 / sample_fps
+    return (
+        start_sec - boundary_tolerance_sec
+        <= first_evaluated_timestamp_sec
+        <= start_sec + boundary_tolerance_sec
+        and end_sec - boundary_tolerance_sec
+        <= last_evaluated_timestamp_sec
+        <= end_sec + boundary_tolerance_sec
+    )
+
+
+def snapshot_search_stop_reason(
+    *,
+    accepted_snapshot: bool = False,
+    verified_draft_end: bool = False,
+    backward_search_complete: bool = False,
+    authorized_footage_exhausted: bool = False,
+    acquisition_error: bool = False,
+) -> str | None:
+    """Return a permitted terminal reason, or None while more search is required."""
+    if accepted_snapshot:
+        return "accepted_snapshot"
+    if acquisition_error:
+        return "acquisition_error"
+    if verified_draft_end and backward_search_complete:
+        return "verified_draft_end_after_backward_search"
+    if authorized_footage_exhausted:
+        return "authorized_footage_exhausted"
+    return None
 
 
 def stable_snapshot_candidates(
@@ -620,6 +710,33 @@ def reconstruct_seven_batches(
     }
 
 
+def unresolved_seven_batches(reason: str) -> dict[str, Any]:
+    """Represent a rejected or unscored snapshot without inventing hero labels."""
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("An unresolved reconstruction reason is required")
+    batches = []
+    for batch_index, batch in enumerate(PICK_BATCHES, start=1):
+        picks = []
+        for team, order, _turn_index in batch:
+            slot = f"{team}_pick{order}"
+            picks.append({
+                "slot": slot,
+                "hero": None,
+                "status": "unresolved",
+                "source": "unresolved",
+                "reason": reason,
+            })
+        batches.append({"batch": batch_index, "picks": picks})
+    return {
+        "status": "unresolved",
+        "reason": reason,
+        "unresolved_slots": sorted(NINE_LOGICAL_SLOTS),
+        "unresolved_batches": list(range(1, len(PICK_BATCHES) + 1)),
+        "batches": batches,
+        "commitment_verified": False,
+    }
+
+
 def _write_compact_jpeg(path: Path, image: np.ndarray, *, max_bytes: int = 1_900_000) -> dict[str, Any]:
     for quality in (90, 84, 78, 70, 62, 54):
         success, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
@@ -685,6 +802,8 @@ def _save_candidate(
         raise OSError("Unable to write original candidate frame")
     crops_dir = output_dir / "crops"
     crops_dir.mkdir()
+    model_inputs_dir = output_dir / "model-inputs"
+    model_inputs_dir.mkdir()
     crop_files = []
     review_crops = []
     annotated = frame.copy()
@@ -700,6 +819,12 @@ def _save_candidate(
         path = crops_dir / f"{logical}.png"
         if not cv2.imwrite(str(path), crop, [cv2.IMWRITE_PNG_COMPRESSION, 3]):
             raise OSError(f"Unable to write crop {logical}")
+        preprocessed = hero_vision_preprocessed_preview(crop)
+        preprocessed_path = model_inputs_dir / f"{logical}.png"
+        if not cv2.imwrite(
+            str(preprocessed_path), preprocessed, [cv2.IMWRITE_PNG_COMPRESSION, 3]
+        ):
+            raise OSError(f"Unable to write preprocessed crop {logical}")
         crop_files.append({
             "slot": logical,
             "physical_slot": physical,
@@ -707,6 +832,10 @@ def _save_candidate(
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             "source_bounds": [x, y, width, height],
             "shape": list(crop.shape),
+            "preprocessed_path": str(preprocessed_path.resolve()),
+            "preprocessed_sha256": hashlib.sha256(preprocessed_path.read_bytes()).hexdigest(),
+            "preprocessed_shape": list(preprocessed.shape),
+            "preprocessing": PREPROCESS_VERSION,
         })
         review_crops.append((logical, crop))
     annotated_path = _write_compact_jpeg(output_dir / "annotated-frame.jpg", annotated)
@@ -728,6 +857,7 @@ def _save_candidate(
         "frame_shape": list(frame.shape),
         "annotated_frame": annotated_path,
         "portrait_contact_sheet": sheet_path,
+        "preprocessing": PREPROCESS_VERSION,
         "r5_committed": (
             False if candidate.get("r5_locked") is False else
             True if candidate.get("r5_locked") is True else None
@@ -762,7 +892,128 @@ def run_frame_manifest(frame_manifest: Path, output_dir: Path) -> tuple[int, dic
         raise ValueError("Frame manifest must include registered layout_profiles")
     if not isinstance(payload.get("observations"), list):
         raise ValueError("Frame manifest must contain observations")
-    candidate, metrics = select_snapshot_candidate(payload["observations"], profiles)
+    observations = list(payload["observations"])
+    search_spec = payload.get("search", {})
+    if not isinstance(search_spec, dict):
+        raise ValueError("Synthetic search specification must be an object")
+    timestamps = [
+        float(row["timestamp_sec"]) for row in observations
+        if isinstance(row, dict) and isinstance(row.get("timestamp_sec"), (int, float))
+    ]
+    if not timestamps:
+        raise ValueError("Synthetic frame manifest has no timestamped observations")
+    start_sec = float(search_spec.get("start_sec", min(timestamps)))
+    authorized_end_sec = float(
+        search_spec.get("authorized_end_sec", max(timestamps) + 1e-9)
+    )
+    initial_window_sec = float(search_spec.get(
+        "initial_window_sec", max(authorized_end_sec - start_sec, 1e-6)
+    ))
+    extension_window_sec = float(search_spec.get(
+        "extension_window_sec", initial_window_sec
+    ))
+    windows = plan_snapshot_search_windows(
+        start_sec, authorized_end_sec, initial_window_sec, extension_window_sec
+    )
+    observations = [
+        row for row in observations
+        if start_sec <= float(row.get("timestamp_sec", -1)) <= authorized_end_sec
+    ]
+    bounded_timestamps = [
+        float(row["timestamp_sec"])
+        for row in observations
+        if isinstance(row, dict)
+        and isinstance(row.get("timestamp_sec"), (int, float))
+    ]
+    r5_times = [
+        float(row["timestamp_sec"]) for row in observations
+        if row.get("r5_locked") is True
+    ]
+    r5_locked_at = min(r5_times) if r5_times else None
+    sample_fps = float(search_spec.get("sample_fps", 2.0))
+    first_evaluated = float(search_spec.get("first_evaluated_timestamp_sec", start_sec))
+    recorded_last = search_spec.get("last_evaluated_timestamp_sec")
+    last_evaluated = (
+        float(recorded_last)
+        if recorded_last is not None
+        else max(bounded_timestamps, default=None)
+    )
+    required_forward_end = r5_locked_at if r5_locked_at is not None else authorized_end_sec
+    forward_interval_exists = required_forward_end > start_sec
+    forward_coverage_complete = forward_interval_exists and search_window_coverage_complete(
+        start_sec, required_forward_end, first_evaluated, last_evaluated, sample_fps
+    )
+    acquisition_error_reason = None
+    if not forward_interval_exists:
+        acquisition_error_reason = "pre_r5_interval_not_present_in_search_window"
+    elif not forward_coverage_complete:
+        acquisition_error_reason = "evaluated_frames_end_before_search_boundary"
+    backward_spec = search_spec.get("backward_search")
+    backward_report = {"performed": False, "coverage_complete": False}
+    if r5_locked_at is not None and isinstance(backward_spec, dict):
+        backward_start = float(backward_spec.get("start_sec", start_sec))
+        backward_end = float(backward_spec.get("end_sec", r5_locked_at))
+        sample_fps = float(backward_spec.get("sample_fps", 0))
+        if (
+            backward_start < start_sec or backward_start >= r5_locked_at
+            or backward_end < r5_locked_at or not math.isfinite(sample_fps)
+            or sample_fps <= 2.0
+            or not isinstance(backward_spec.get("observations", []), list)
+        ):
+            raise ValueError("Synthetic backward search must be a finer interval before verified R5")
+        fine_rows = [
+            row for row in backward_spec.get("observations", [])
+            if isinstance(row, dict)
+            and backward_start <= float(row.get("timestamp_sec", -1)) < r5_locked_at
+        ]
+        observations.extend(fine_rows)
+        backward_first = float(backward_spec.get(
+            "first_evaluated_timestamp_sec",
+            min((row["timestamp_sec"] for row in fine_rows), default=float("inf")),
+        ))
+        backward_last = float(backward_spec.get(
+            "last_evaluated_timestamp_sec",
+            max((row["timestamp_sec"] for row in fine_rows), default=float("-inf")),
+        ))
+        backward_coverage_complete = search_window_coverage_complete(
+            backward_start, r5_locked_at, backward_first, backward_last, sample_fps
+        )
+        backward_report = {
+            "performed": True,
+            "start_sec": backward_start,
+            "end_sec": backward_end,
+            "sample_fps": sample_fps,
+            "observations_examined": len(fine_rows),
+            "coverage_complete": backward_coverage_complete,
+        }
+        if not backward_coverage_complete:
+            acquisition_error_reason = "backward_r5_interval_incomplete"
+    observations.sort(key=lambda row: float(row.get("timestamp_sec", -1)))
+    candidate, metrics = select_snapshot_candidate(observations, profiles)
+    rejected_observation_count = sum(
+        1 for row in observations
+        if not isinstance(profiles.get(row.get("profile_id")), dict)
+        or bool(_observation_rejections(row, profiles[row["profile_id"]]))
+    )
+    acquisition_error = bool(search_spec.get("acquisition_error")) or (
+        forward_interval_exists and not forward_coverage_complete
+    ) or (
+        r5_locked_at is not None
+        and isinstance(backward_spec, dict)
+        and not backward_report["coverage_complete"]
+    )
+    if search_spec.get("acquisition_error") and acquisition_error_reason is None:
+        acquisition_error_reason = "synthetic_acquisition_error"
+    stop_reason = snapshot_search_stop_reason(
+        verified_draft_end=r5_locked_at is not None,
+        backward_search_complete=(
+            backward_report["performed"] if r5_locked_at is not None else False
+        ),
+        authorized_footage_exhausted=(
+            not acquisition_error and r5_locked_at is None
+        ),
+        acquisition_error=acquisition_error,
+    )
     report = {
         "schema_version": 1,
         "mode": "synthetic_nine_hero_snapshot_candidate_selection",
@@ -771,7 +1022,29 @@ def run_frame_manifest(frame_manifest: Path, output_dir: Path) -> tuple[int, dic
         "status": "needs_review",
         "evidence_class": "synthetic_test_only",
         "candidate": None,
+        "draft_reconstruction": unresolved_seven_batches(
+            "synthetic_candidate_selection_does_not_recognize_identities"
+        ),
         "metrics": metrics,
+        "search": {
+            "windows": windows,
+            "first_evaluated_timestamp_sec": first_evaluated,
+            "last_evaluated_timestamp_sec": last_evaluated,
+            "authorized_end_sec": authorized_end_sec,
+            "coverage_complete": forward_coverage_complete and (
+                r5_locked_at is None
+                or (
+                    isinstance(backward_spec, dict)
+                    and backward_report["coverage_complete"]
+                )
+            ),
+            "acquisition_error_reason": acquisition_error_reason,
+            "verified_draft_end": r5_locked_at is not None,
+            "draft_end_at_sec": r5_locked_at,
+            "backward_search": backward_report,
+            "rejected_observation_count": rejected_observation_count,
+            "stop_reason": stop_reason,
+        },
         "rejection_reasons": sorted(metrics["rejection_counts"]),
         "limitations": [
             "Synthetic CLI output is test evidence only and cannot establish authorized game results.",

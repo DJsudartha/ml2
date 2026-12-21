@@ -489,3 +489,25 @@ def test_null_decisions_cannot_have_prefilled_inspection_fields(field, value):
     response['cases'][0]['batches'][0] = decision
     with pytest.raises(subject.ReviewBatchError, match='prefilled'):
         subject.validate_review_response({'cases': [case]}, response, complete=True)
+
+
+@pytest.mark.parametrize('action', ['Confirm', 'Correct', 'compact'])
+def test_unsupported_batch_cannot_be_confirmed_or_corrected(action):
+    case = synthetic_case()
+    case['batches'][6]['evidence_supported_candidate'] = False
+    response = compact_response(case) if action == 'compact' else completed_response(case)
+    if action != 'compact':
+        response['cases'][0]['batches'] = [response['cases'][0]['batches'][6]]
+        response['cases'][0]['batches'][0]['decision'] = action
+    with pytest.raises(subject.ReviewBatchError, match='unsupported'):
+        subject.validate_review_response({'cases': [case]}, response, complete=True)
+
+
+def test_partial_game_allows_supported_review_and_explicit_uncertainty():
+    case = synthetic_case()
+    case['batches'][6]['evidence_supported_candidate'] = False
+    response = completed_response(case)
+    response['cases'][0]['batches'] = response['cases'][0]['batches'][5:]
+    response['cases'][0]['batches'][1]['decision'] = 'Uncertain'
+    assert subject.validate_review_response({'cases': [case]}, response, complete=True) == {
+        'confirm': 1, 'correct': 0, 'uncertain': 1, 'unreviewed': 5}

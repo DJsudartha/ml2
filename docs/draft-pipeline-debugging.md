@@ -444,3 +444,54 @@ This phase is closed for development pending PR review. Complete seven-batch ext
 - [#123 — Measure MPL ID portrait-cell geometry across draft stages](https://github.com/DJsudartha/ml2/issues/123) (blocked pending stage-verified authorized frames)
 - [#124 — Validate Hero Vision across bounded MPL ID, PH, and MY development crops](https://github.com/DJsudartha/ml2/issues/124)
 - [#125 — Validate full-game team assignment and seven-batch chronology](https://github.com/DJsudartha/ml2/issues/125) (blocked by #120 and #124)
+
+## Nine-hero snapshot POC continuation — 2026-12-13
+
+The owner reviewed MPL PH W8_0004 G1 and confirms all seven reconstructed batches accurate: Atlas; {Aulus, Valentina}; {Eudora, Paquito}; Carmilla; Lukas; {Khufra, Harley}; Alice. Record this as owner-confirmed development chronology, not automatic lock-event verification. The historical pinned Hero Vision one-frame result remains 9/9 visible identity agreements at 405.0046s, with the R5 player photo rejected; its original full frame was deleted under the recorded retention disposition. Crop and recognition sheets remain available.
+
+The new bounded snapshot prototype and synthetic public-seam regressions are in the isolated nine-hero worktree. The initial focused run passed 19 tests; a later baseline revision passed 22 tests with scoped Ruff. Four bounded ID scans yielded no eligible candidate; R03-M001 G1 decoded 840 frames from a 420-second window and had zero eligible candidates. MY W8_0004 G1 has two preserved source frames 6.667s apart with nine visible portraits and an R5 PICKING player card. This is a visual candidate only: no tracker-confirmed nine lock events, no current Hero Vision inference, and no independent final-roster attestation. The pinned model files are absent locally.
+
+No extra VOD access was attempted, including the MY HTTP 403 sources. T2/T3, model, thresholds, and cohort boundaries are unchanged. See [the 2026-12-13 POC results](nine-hero-snapshot-poc-results-20261213.md), the retained [PH review sheets](../private/nine-hero-snapshot-poc-20261212-v1/ph-w8-0004-g1-crop-evidence-v1/recognition-v1/ph-405-recognition-review.jpg), and the [MY saved-frame review](../private/adaptive-layout-recognition-development/nine-hero-snapshot-poc-20261213-v4/my-w8-0004-g1-t14113.233-saved-review/snapshot-review.json).
+
+### Nine-hero POC review follow-up — 2026-12-13
+
+The prototype now restricts its public frame-manifest CLI to explicitly synthetic-only input. The production tracker reports portrait-content semantics as unknown; provisional candidates must still pass all nine existing roster-constrained identity/OOD gates before they can be called recognized. This preserves safe rejection behavior but does not add an independent visual obstruction classifier. Candidate full frames are temporary; only the selected source-resolution frame and its review crops persist. Recognition reports bind model-file hashes, model revision/signature, preprocessing and gallery release hashes, and timing fields include metadata, verification, decode, tracker, selection, engine and memory measurements. Focused tests now pass 22 cases and scoped Ruff passes. The full report records that no new inference or VOD access occurred and that ID/MY evidence remains blocked.
+
+An existing MY W8_0006 G1 saved-frame diagnostic at 2247.733333s adds a stronger identity-only alternative: the prior pinned Hero Vision run returned five Blue and four Red slot candidates and generated Harith by roster difference, while the red-side five-slot gate declined because the R5 player-photo crop had no usable portrait. Its R5 state and commitment are unknown, so it remains nonqualifying. The source VOD stays on the existing no-retry 403 list; the historical diagnostic was not rerun. Annotated frame, crop sheet, model-input sheet and hash-bound JSON remain in the adaptive-layout worktree's `private/nine-hero-snapshot-poc-20261213-v2/my-w8-0006-g1-t2247p733/` directory.
+
+### Nine-hero streaming/report correction — 2026-12-13
+
+The scan now checks each stable pair during the bounded fixed-2-fps decode and can stop after the first accepted nine-identity result; adaptive sampling remains unimplemented. Reports save source crops and exact Hero Vision preprocessing previews with hashes, and emit explicit unresolved slots and seven batches when no identity result is accepted. The focused suite passed 23 tests and scoped Ruff passed; tools were installed only into a temporary target. Public synthetic CLI checks passed eligible-frame selection, artifact hashes, obstruction abstention, unresolved output, and blocked-source preflight; public reconstruction passed a synthetic singleton R5 difference and seven batches. No VOD or model access was performed. Independent review found no hard Standards violation; adaptive sampling and exact metadata failure classification/retry remain open.
+
+
+## VOD metadata diagnosis — 2026-12-13 (#121)
+
+### Root cause and limits of historical evidence
+
+`complete_draft_vod.video_info()` previously used `subprocess.run(..., check=True)` and collapsed subprocess errors and malformed JSON into the same `RuntimeError("Video metadata unavailable within timeout")`. It discarded yt-dlp stderr, stdout, HTTP status and dependency errors. This explains why the four recent receipts cannot identify their underlying causes: all contain `video_metadata_unavailable`, `http_status: null`, and no downloader message. They cannot now be retrospectively classified.
+
+A no-network local reproduction using the POC Python environment confirmed that `yt_dlp` is absent there and the previous adapter surfaced the same generic error for `No module named yt_dlp`. This is an environment/configuration hazard, but it is not established as the cause of the four earlier runs: those attempts explicitly supplied the existing user-site yt-dlp package.
+
+### Dependency and authorization inventory
+
+The POC virtual environment has no yt-dlp package. The existing Python 3.12 user-site package is yt-dlp 2026.03.17. Upstream published yt-dlp 2026.12.12 on 2026-12-13; upstream also notes that stable releases can become stale when sites change. This makes version compatibility a plausible but unproven risk; no dependency was installed or updated.
+
+No local VOD media file or yt-dlp media cache was found in the POC/adaptive worktrees or the authorized cohort artifact directory. R02-M002 G1 (`MPLIDS18PL_R02-M002.json::series1::game1::1`, video `4ahAkF7nJi8`) is a different cohort source from the four failed URLs. Its 2026-12-03 metadata receipt identified the official MPL Indonesia channel and a 1,965-second per-game VOD. The existing `media-rights-development-v1.json` covers that channel and cohort, permits review-crop extraction, and prohibits retaining the complete VOD.
+
+### One current no-retry attempt
+
+The updated public scanner was invoked once for R02-M002 G1 with `--ignore-config`, `--retries 0`, and `--extractor-retries 0`. It stopped at `video_metadata_access` with safe category `network_failure`, `http_status: null`, and zero retries; no frame was decoded. The raw child-process message was not persisted, so a more specific DNS/TLS/connection/timeout cause cannot be recovered without retrying the source. No other blocked URL was retried. Receipt: [`nine-hero-snapshot-failure.json`](C:/Users/djsud/.codex/visualizations/2026/12/05/01a244ca-cd73-7923-964e-6bcc199bdc6a/issue121-id-r02-m002-20261213-v1/run/nine-hero-snapshot-failure.json).
+
+### Local recognition inputs and remaining blocker
+
+The pinned Hero Vision files were found in the existing private model cache and each of the three model-file hashes matches the code-pinned revision. The expanded gallery and Hirara mapping-corrected manifest validate against the same image release. The active scan Python environment lacks `onnxruntime`, however, so no inference can run there. The scanner now reports this as a recognition-runtime blocker and preserves geometry review as unresolved rather than accepting identities. This did not affect the failed VOD attempt because metadata acquisition failed before decoding.
+
+### Changes and checks
+
+The adapter now emits safe categories for HTTP status, rate limiting, unavailable videos, network failures, extractor failures, missing yt-dlp, timeouts and invalid metadata JSON. New receipts record status and retry count where known, redact downloader output, and the scanner sets both yt-dlp retry flags to zero. The CLI explicitly ignores ambient yt-dlp configuration. The scanner uses the module-level pinned Hero Vision file registry and handles a missing local inference runtime without crashing.
+
+The approved fake-runner CLI matrix covers 429, 403, private/removed video, 404, other HTTP errors, DNS/network failure, missing dependency and invalid JSON; it checks redaction and zero retries. A synthetic preflight regression covers the module-level model registry and absent ONNX Runtime. Focused suite: 40 passed. Scoped Ruff and `git diff --check` passed. No Hero Vision model, gallery, thresholds, layouts, crop coordinates, PH/MY evidence, T2/T3 settings or cohort scope changed.
+
+### Footage request
+
+Current acquisition remains blocked at metadata access. To continue on the specific alternative above, provide an authorized local clip for **MPLIDS18PL_R02-M002 G1** ([official VOD](https://www.youtube.com/watch?v=4ahAkF7nJi8)) covering the complete draft from the first draft-panel appearance through R5 lock and the immediate post-draft transition. The saved evidence contains no valid timestamps for this game, so a narrower numeric clip interval would be invented. Preserve the original VOD-time offset and include a few seconds around each layout transition. No full VOD file is needed.

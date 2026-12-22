@@ -90,10 +90,12 @@ export function extractSimulatorHeroes(source: string): string[] {
  * Path resolution is source-relative and ignores all runtime pool overrides.
  * Node fs is used instead of a Vite JSON import or asset URL transformation.
  */
-export function readCommittedSimulatorHeroes(): string[] {
+export function readCommittedSimulatorHeroes(
+  readFile: (path: string, encoding: "utf8") => string = readFileSync,
+): string[] {
   const artifact = resolve(dirname(fileURLToPath(import.meta.url)),
     "../../../backend/services/modeling/mvp_artifacts/contextual-v1.json");
-  return extractSimulatorHeroes(readFileSync(artifact, "utf8"));
+  return extractSimulatorHeroes(readFile(artifact, "utf8"));
 }
 
 export function compareCatalogs(frontend: readonly string[], backend: readonly string[]) {

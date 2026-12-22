@@ -1,14 +1,29 @@
 from __future__ import annotations
 
-import os
 from functools import lru_cache
 from pathlib import Path
 import sys
-from typing import Protocol, TypedDict, cast
+from typing import TypedDict
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+from backend.services.llm.advisor_common import (
+    DEFAULT_LOCAL_BACKEND,
+    DEFAULT_LOCAL_EMBEDDINGS_MODEL,
+    DEFAULT_TOP_PRINCIPLES,
+    EmbeddingEncoder,
+    QueryVectorizer,
+    RetrievedPrinciple,
+    advice_text,
+    compact_reason_summary,
+    local_backend_preference,
+    local_embeddings_model,
+    local_top_principles,
+    rank_principles,
+    select_semantic_backend,
+    strong_labels,
+)
 from backend.services.llm.pick_principles import PICK_DRAFT_PRINCIPLES
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -19,10 +34,6 @@ try:
     from sentence_transformers import SentenceTransformer
 except ImportError:
     SentenceTransformer = None
-
-DEFAULT_LOCAL_BACKEND = "tfidf"
-DEFAULT_LOCAL_EMBEDDINGS_MODEL = "all-MiniLM-L6-v2"
-DEFAULT_TOP_PRINCIPLES = 3
 
 
 class ScoreComponents(TypedDict):
@@ -75,13 +86,6 @@ class PickRecommendation(TypedDict, total=False):
     recommendations: list[RecommendationItem]
 
 
-class RetrievedPrinciple(TypedDict):
-    id: str
-    title: str
-    text: str
-    score: float
-
-
 class PickAdvice(TypedDict):
     uses_llm: bool
     provider: str
@@ -91,31 +95,16 @@ class PickAdvice(TypedDict):
     error: str | None
 
 
-class EmbeddingEncoder(Protocol):
-    def encode(self, sentences: list[str], convert_to_tensor: bool = False) -> object: ...
-
-
-class QueryVectorizer(Protocol):
-    def transform(self, raw_documents: list[str]) -> object: ...
-
-
 def _local_backend_preference() -> str:
-    return os.getenv("LOCAL_DRAFT_ADVISOR_BACKEND", DEFAULT_LOCAL_BACKEND).strip().lower()
+    return local_backend_preference(DEFAULT_LOCAL_BACKEND)
 
 
 def _local_embeddings_model() -> str:
-    return os.getenv(
-        "LOCAL_DRAFT_ADVISOR_EMBEDDINGS_MODEL",
-        DEFAULT_LOCAL_EMBEDDINGS_MODEL,
-    ).strip() or DEFAULT_LOCAL_EMBEDDINGS_MODEL
+    return local_embeddings_model(DEFAULT_LOCAL_EMBEDDINGS_MODEL)
 
 
 def _local_top_principles() -> int:
-    raw_value = os.getenv("LOCAL_DRAFT_ADVISOR_TOP_PRINCIPLES", str(DEFAULT_TOP_PRINCIPLES)).strip()
-    try:
-        return max(1, min(5, int(raw_value)))
-    except ValueError:
-        return DEFAULT_TOP_PRINCIPLES
+    return local_top_principles(DEFAULT_TOP_PRINCIPLES)
 
 
 def _principle_documents() -> list[str]:
@@ -124,21 +113,13 @@ def _principle_documents() -> list[str]:
 
 @lru_cache(maxsize=1)
 def _semantic_backend() -> tuple[str, EmbeddingEncoder | QueryVectorizer, object]:
-    preference = _local_backend_preference()
-
-    if preference in {"auto", "sentence-transformers"} and SentenceTransformer is not None:
-        try:
-            model_name = _local_embeddings_model()
-            model = SentenceTransformer(model_name)
-            principle_embeddings = model.encode(_principle_documents(), convert_to_tensor=False)
-            return ("sentence-transformers", cast(EmbeddingEncoder, model), principle_embeddings)
-        except Exception:
-            if preference == "sentence-transformers":
-                raise
-
-    vectorizer = TfidfVectorizer(ngram_range=(1, 2), stop_words="english")
-    matrix = vectorizer.fit_transform(_principle_documents())
-    return ("tfidf-cosine-v1", vectorizer, matrix)
+    return select_semantic_backend(
+        preference=_local_backend_preference(),
+        model_name=_local_embeddings_model(),
+        documents=_principle_documents(),
+        sentence_transformer=SentenceTransformer,
+        vectorizer_factory=TfidfVectorizer,
+    )
 
 
 def _query_text(
@@ -197,37 +178,9 @@ def _retrieve_principles(
     blue_bans: list[str],
     red_bans: list[str],
 ) -> tuple[str, list[RetrievedPrinciple]]:
-    backend_name, model_or_vectorizer, document_matrix = _semantic_backend()
+    backend = _semantic_backend()
     query = _query_text(recommendation, blue_picks, red_picks, blue_bans, red_bans)
-
-    if backend_name == "sentence-transformers":
-        query_vector = cast(EmbeddingEncoder, model_or_vectorizer).encode(
-            [query],
-            convert_to_tensor=False,
-        )
-        similarity_scores = cosine_similarity(query_vector, document_matrix)[0]
-    else:
-        query_vector = cast(QueryVectorizer, model_or_vectorizer).transform([query])
-        similarity_scores = cosine_similarity(query_vector, document_matrix)[0]
-
-    ranked_indices = sorted(
-        range(len(PICK_DRAFT_PRINCIPLES)),
-        key=lambda index: float(similarity_scores[index]),
-        reverse=True,
-    )[: _local_top_principles()]
-
-    principles: list[RetrievedPrinciple] = []
-    for index in ranked_indices:
-        principles.append(
-            {
-                "id": PICK_DRAFT_PRINCIPLES[index]["id"],
-                "title": PICK_DRAFT_PRINCIPLES[index]["title"],
-                "text": PICK_DRAFT_PRINCIPLES[index]["text"],
-                "score": float(similarity_scores[index]),
-            }
-        )
-
-    return backend_name, principles
+    return backend[0], rank_principles(backend, query, PICK_DRAFT_PRINCIPLES, _local_top_principles(), cosine_similarity)
 
 
 def _compact_reason(reason: str) -> str:
@@ -259,53 +212,24 @@ def _supplemental_reason_labels(item: RecommendationItem) -> list[str]:
         ("good into enemy reveals", float(components.get("counter_vs_enemy_picks_signal", 0.0))),
         ("keeps draft flexible", float(components.get("flexibility_signal", 0.0))),
     ]
-    return [
-        label
-        for label, score in sorted(scored_labels, key=lambda item: item[1], reverse=True)
-        if score >= 0.30
-    ]
+    return strong_labels(scored_labels)
 
 
 def _compact_reason_summary(item: RecommendationItem) -> str:
-    summary_parts = [_compact_reason(reason) for reason in item["reasons"][:2]]
-    for label in _supplemental_reason_labels(item):
-        if label not in summary_parts:
-            summary_parts.append(label)
-        if len(summary_parts) >= 2:
-            break
-
-    if not summary_parts:
-        return "best overall score"
-    return "; ".join(summary_parts[:2])
+    return compact_reason_summary(item, _compact_reason, _supplemental_reason_labels)
 
 
 def _fallback_advice_text(
     recommendation: PickRecommendation,
     retrieved_principles: list[RetrievedPrinciple],
 ) -> str:
-    picks = recommendation.get("recommendations", [])
-    if not picks:
-        return "No legal picks are available in the current draft state."
-
-    best = picks[0]
-    backups = picks[1:3]
-    lines = [
-        f"Pick {best['hero']} now.",
-        f"Why: {_compact_reason_summary(best)}.",
-    ]
-    if retrieved_principles:
-        lines.append(f"Focus: {retrieved_principles[0]['title']}.")
-    if backups:
-        lines.append(
-            "Next: "
-            + "; ".join(
-                f"{item['hero']} ({_compact_reason_summary(item)})"
-                for item in backups
-            )
-            + "."
-        )
-
-    return "\n".join(lines)
+    return advice_text(
+        "Pick",
+        "No legal picks are available in the current draft state.",
+        recommendation,
+        retrieved_principles,
+        _compact_reason_summary,
+    )
 
 
 def build_pick_advice(

@@ -4,11 +4,20 @@ from typing import Any
 
 from backend.services.llm.ban_advisor import build_ban_advice
 from backend.services.llm.pick_advisor import build_pick_advice
-from backend.services.modeling.ban_recommender import simulate_ban_sequence
 from backend.services.modeling.contextual_mvp import (
     recommend_bans as recommend_next_bans,
     recommend_picks as recommend_next_picks,
 )
+
+
+def __getattr__(name: str) -> Any:
+    # The retained XGBoost-era simulation (pandas, xgboost, feature stack) is not on the serving
+    # path. Keep ``advisor_pipeline.simulate_ban_sequence`` reachable, but load it on first use.
+    if name == "simulate_ban_sequence":
+        from backend.services.modeling.ban_recommender import simulate_ban_sequence
+
+        return simulate_ban_sequence
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def recommend_bans(
@@ -128,6 +137,8 @@ def simulate_bans(
     red_bans: list[str] | None = None,
     top_k: int = 3,
 ) -> dict[str, Any]:
+    from backend.services.modeling.ban_recommender import simulate_ban_sequence
+
     return simulate_ban_sequence(
         blue_picks=blue_picks,
         red_picks=red_picks,

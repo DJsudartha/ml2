@@ -430,3 +430,92 @@ def test_the_module_level_constants_and_types_remain_importable(advisor):
         "tfidf", "all-MiniLM-L6-v2", 3)
     assert {module.RetrievedPrinciple, module.EmbeddingEncoder, module.QueryVectorizer, module.ROOT_DIR}
     assert callable(module._principle_documents) and callable(module._compact_reason_summary)
+
+
+# --------------------------------------------------------------------- per-module defaults and sklearn seams
+# Each advisor read ITS OWN DEFAULT_* constants, TfidfVectorizer and cosine_similarity at call time, so
+# patching them on one module changed that advisor only. Pinned on the original source and kept.
+
+def _other(advisor):
+    return ADVISORS["pick" if advisor.name == "ban" else "ban"]
+
+
+def test_a_patched_default_top_principles_applies_to_that_advisor_only(monkeypatch, advisor):
+    monkeypatch.setattr(advisor.module, "DEFAULT_TOP_PRINCIPLES", 2)
+
+    assert [p["id"] for p in _advice(advisor)["retrieved_principles"]] == advisor.ids[:2]
+    assert len(_advice(_other(advisor))["retrieved_principles"]) == 3
+    monkeypatch.setenv("LOCAL_DRAFT_ADVISOR_TOP_PRINCIPLES", "not a number")
+    assert len(_advice(advisor)["retrieved_principles"]) == 2  # the invalid-value fallback is the patched default
+    monkeypatch.setenv("LOCAL_DRAFT_ADVISOR_TOP_PRINCIPLES", "4")
+    assert len(_advice(advisor)["retrieved_principles"]) == 4  # an explicit value still wins
+
+
+def test_a_patched_default_backend_applies_to_that_advisor_only(monkeypatch, advisor):
+    stub, record = _stub(advisor)
+    other_stub, other_record = _stub(_other(advisor))
+    _install(monkeypatch, advisor, stub)
+    _install(monkeypatch, _other(advisor), other_stub)
+    monkeypatch.setattr(advisor.module, "DEFAULT_LOCAL_BACKEND", "auto")
+
+    assert _advice(advisor)["model"] == "sentence-transformers"
+    assert _advice(_other(advisor))["model"] == "tfidf-cosine-v1"
+    assert (len(record.constructed), other_record.constructed) == (1, [])
+
+
+def test_a_patched_default_embeddings_model_applies_to_that_advisor_only(monkeypatch, advisor):
+    stub, record = _stub(advisor)
+    other_stub, other_record = _stub(_other(advisor))
+    _install(monkeypatch, advisor, stub)
+    _install(monkeypatch, _other(advisor), other_stub)
+    monkeypatch.setenv("LOCAL_DRAFT_ADVISOR_BACKEND", "auto")
+    monkeypatch.setenv("LOCAL_DRAFT_ADVISOR_EMBEDDINGS_MODEL", "   ")  # blank falls back to the default
+    monkeypatch.setattr(advisor.module, "DEFAULT_LOCAL_EMBEDDINGS_MODEL", "patched/model")
+
+    _advice(advisor)
+    _advice(_other(advisor))
+
+    assert record.constructed == ["patched/model"]
+    assert other_record.constructed == ["all-MiniLM-L6-v2"]
+
+
+def test_patching_the_modules_tfidf_vectorizer_changes_the_fitted_backend(monkeypatch, advisor):
+    built: list[dict[str, Any]] = []
+    real = advisor.module.TfidfVectorizer
+
+    class Recording(real):
+        def __init__(self, **kwargs: Any):
+            built.append(kwargs)
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(advisor.module, "TfidfVectorizer", Recording)
+    advisor.module._semantic_backend.cache_clear()
+
+    result = _advice(advisor)
+    _advice(_other(advisor))
+
+    assert built == [{"ngram_range": (1, 2), "stop_words": "english"}]  # this advisor only, once
+    assert [p["id"] for p in result["retrieved_principles"]] == advisor.ids
+
+
+@pytest.mark.parametrize("semantic", [False, True])
+def test_patching_the_modules_cosine_similarity_changes_the_ranking(monkeypatch, advisor, semantic):
+    if semantic:
+        stub, _ = _stub(advisor)
+        _install(monkeypatch, advisor, stub)
+        monkeypatch.setenv("LOCAL_DRAFT_ADVISOR_BACKEND", "auto")
+    seen: list[tuple[Any, Any]] = []
+    count = len(advisor.principles)
+
+    def descending(query_vector: Any, document_matrix: Any):
+        seen.append((query_vector, document_matrix))
+        return np.arange(count, 0, -1, dtype=float).reshape(1, -1)
+
+    monkeypatch.setattr(advisor.module, "cosine_similarity", descending)
+
+    principles = _advice(advisor)["retrieved_principles"]
+
+    assert len(seen) == 1
+    assert [p["id"] for p in principles] == [item["id"] for item in advisor.principles[:3]]
+    assert [p["score"] for p in principles] == [float(count), float(count - 1), float(count - 2)]
+    assert [p["id"] for p in _advice(_other(advisor))["retrieved_principles"]] == _other(advisor).ids  # untouched

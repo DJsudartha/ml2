@@ -11,12 +11,9 @@ import os
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol, TypedDict, cast
 
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
-
 DEFAULT_LOCAL_BACKEND = "tfidf"
 DEFAULT_LOCAL_EMBEDDINGS_MODEL = "all-MiniLM-L6-v2"
-DEFAULT_TOP_PRINCIPLES = 3
+DEFAULT_TOP_PRINCIPLES = 3  # starting values each advisor module imports and may be patched on
 SUPPLEMENTAL_LABEL_THRESHOLD = 0.30
 
 
@@ -35,23 +32,22 @@ class QueryVectorizer(Protocol):
     def transform(self, raw_documents: list[str]) -> object: ...
 
 
-def local_backend_preference() -> str:
-    return os.getenv("LOCAL_DRAFT_ADVISOR_BACKEND", DEFAULT_LOCAL_BACKEND).strip().lower()
+# The defaults are parameters: each advisor passes its own module-level DEFAULT_* at call time, so
+# patching a default on one advisor module changes that advisor only, as before the extraction.
+def local_backend_preference(default: str) -> str:
+    return os.getenv("LOCAL_DRAFT_ADVISOR_BACKEND", default).strip().lower()
 
 
-def local_embeddings_model() -> str:
-    return os.getenv(
-        "LOCAL_DRAFT_ADVISOR_EMBEDDINGS_MODEL",
-        DEFAULT_LOCAL_EMBEDDINGS_MODEL,
-    ).strip() or DEFAULT_LOCAL_EMBEDDINGS_MODEL
+def local_embeddings_model(default: str) -> str:
+    return os.getenv("LOCAL_DRAFT_ADVISOR_EMBEDDINGS_MODEL", default).strip() or default
 
 
-def local_top_principles() -> int:
-    raw_value = os.getenv("LOCAL_DRAFT_ADVISOR_TOP_PRINCIPLES", str(DEFAULT_TOP_PRINCIPLES)).strip()
+def local_top_principles(default: int) -> int:
+    raw_value = os.getenv("LOCAL_DRAFT_ADVISOR_TOP_PRINCIPLES", str(default)).strip()
     try:
         return max(1, min(5, int(raw_value)))
     except ValueError:
-        return DEFAULT_TOP_PRINCIPLES
+        return default
 
 
 def select_semantic_backend(
@@ -59,12 +55,13 @@ def select_semantic_backend(
     model_name: str,
     documents: list[str],
     sentence_transformer: Callable[[str], Any] | None,
+    vectorizer_factory: Callable[..., Any],
 ) -> tuple[str, EmbeddingEncoder | QueryVectorizer, object]:
     """Embed ``documents`` with the optional model when asked for and available, else with TF-IDF.
 
     An explicit ``sentence-transformers`` preference re-raises a load or encode failure; ``auto``
-    falls back to TF-IDF. ``sentence_transformer`` is the advisor module's own binding, so tests
-    keep substituting it on the advisor module.
+    falls back to TF-IDF. ``sentence_transformer`` and ``vectorizer_factory`` (``TfidfVectorizer``) are
+    the advisor module's own bindings, so substituting them on an advisor module keeps working.
     """
     if preference in {"auto", "sentence-transformers"} and sentence_transformer is not None:
         try:
@@ -75,7 +72,7 @@ def select_semantic_backend(
             if preference == "sentence-transformers":
                 raise
 
-    vectorizer = TfidfVectorizer(ngram_range=(1, 2), stop_words="english")
+    vectorizer = vectorizer_factory(ngram_range=(1, 2), stop_words="english")
     matrix = vectorizer.fit_transform(documents)
     return ("tfidf-cosine-v1", vectorizer, matrix)
 
@@ -85,6 +82,7 @@ def rank_principles(
     query: str,
     principles: Sequence[dict[str, str]],
     limit: int,
+    similarity: Callable[[Any, Any], Any],
 ) -> list[RetrievedPrinciple]:
     backend_name, model_or_vectorizer, document_matrix = backend
 
@@ -95,7 +93,7 @@ def rank_principles(
         )
     else:
         query_vector = cast(QueryVectorizer, model_or_vectorizer).transform([query])
-    similarity_scores = cosine_similarity(query_vector, document_matrix)[0]
+    similarity_scores = similarity(query_vector, document_matrix)[0]
 
     ranked_indices = sorted(
         range(len(principles)),

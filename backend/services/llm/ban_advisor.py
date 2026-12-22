@@ -5,18 +5,21 @@ from pathlib import Path
 import sys
 from typing import TypedDict
 
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
 from backend.services.llm.advisor_common import (
-    DEFAULT_LOCAL_BACKEND as DEFAULT_LOCAL_BACKEND,  # re-exported: part of the module's public surface
-    DEFAULT_LOCAL_EMBEDDINGS_MODEL as DEFAULT_LOCAL_EMBEDDINGS_MODEL,
-    DEFAULT_TOP_PRINCIPLES as DEFAULT_TOP_PRINCIPLES,
+    DEFAULT_LOCAL_BACKEND,
+    DEFAULT_LOCAL_EMBEDDINGS_MODEL,
+    DEFAULT_TOP_PRINCIPLES,
     EmbeddingEncoder,
     QueryVectorizer,
     RetrievedPrinciple,
-    local_backend_preference as _local_backend_preference,
-    local_embeddings_model as _local_embeddings_model,
     advice_text,
     compact_reason_summary,
-    local_top_principles as _local_top_principles,
+    local_backend_preference,
+    local_embeddings_model,
+    local_top_principles,
     rank_principles,
     select_semantic_backend,
     strong_labels,
@@ -70,6 +73,18 @@ class BanAdvice(TypedDict):
     error: str | None
 
 
+def _local_backend_preference() -> str:
+    return local_backend_preference(DEFAULT_LOCAL_BACKEND)
+
+
+def _local_embeddings_model() -> str:
+    return local_embeddings_model(DEFAULT_LOCAL_EMBEDDINGS_MODEL)
+
+
+def _local_top_principles() -> int:
+    return local_top_principles(DEFAULT_TOP_PRINCIPLES)
+
+
 def _principle_documents() -> list[str]:
     return [f"{item['title']}. {item['text']}" for item in DRAFT_PRINCIPLES]
 
@@ -81,6 +96,7 @@ def _semantic_backend() -> tuple[str, EmbeddingEncoder | QueryVectorizer, object
         model_name=_local_embeddings_model(),
         documents=_principle_documents(),
         sentence_transformer=SentenceTransformer,
+        vectorizer_factory=TfidfVectorizer,
     )
 
 
@@ -131,7 +147,7 @@ def _retrieve_principles(
 ) -> tuple[str, list[RetrievedPrinciple]]:
     backend = _semantic_backend()
     query = _query_text(recommendation, blue_picks, red_picks, blue_bans, red_bans)
-    return backend[0], rank_principles(backend, query, DRAFT_PRINCIPLES, _local_top_principles())
+    return backend[0], rank_principles(backend, query, DRAFT_PRINCIPLES, _local_top_principles(), cosine_similarity)
 
 
 def _compact_reason(reason: str) -> str:

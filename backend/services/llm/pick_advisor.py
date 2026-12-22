@@ -15,9 +15,12 @@ from backend.services.llm.advisor_common import (
     RetrievedPrinciple,
     local_backend_preference as _local_backend_preference,
     local_embeddings_model as _local_embeddings_model,
+    advice_text,
+    compact_reason_summary,
     local_top_principles as _local_top_principles,
     rank_principles,
     select_semantic_backend,
+    strong_labels,
 )
 from backend.services.llm.pick_principles import PICK_DRAFT_PRINCIPLES
 
@@ -195,53 +198,24 @@ def _supplemental_reason_labels(item: RecommendationItem) -> list[str]:
         ("good into enemy reveals", float(components.get("counter_vs_enemy_picks_signal", 0.0))),
         ("keeps draft flexible", float(components.get("flexibility_signal", 0.0))),
     ]
-    return [
-        label
-        for label, score in sorted(scored_labels, key=lambda item: item[1], reverse=True)
-        if score >= 0.30
-    ]
+    return strong_labels(scored_labels)
 
 
 def _compact_reason_summary(item: RecommendationItem) -> str:
-    summary_parts = [_compact_reason(reason) for reason in item["reasons"][:2]]
-    for label in _supplemental_reason_labels(item):
-        if label not in summary_parts:
-            summary_parts.append(label)
-        if len(summary_parts) >= 2:
-            break
-
-    if not summary_parts:
-        return "best overall score"
-    return "; ".join(summary_parts[:2])
+    return compact_reason_summary(item, _compact_reason, _supplemental_reason_labels)
 
 
 def _fallback_advice_text(
     recommendation: PickRecommendation,
     retrieved_principles: list[RetrievedPrinciple],
 ) -> str:
-    picks = recommendation.get("recommendations", [])
-    if not picks:
-        return "No legal picks are available in the current draft state."
-
-    best = picks[0]
-    backups = picks[1:3]
-    lines = [
-        f"Pick {best['hero']} now.",
-        f"Why: {_compact_reason_summary(best)}.",
-    ]
-    if retrieved_principles:
-        lines.append(f"Focus: {retrieved_principles[0]['title']}.")
-    if backups:
-        lines.append(
-            "Next: "
-            + "; ".join(
-                f"{item['hero']} ({_compact_reason_summary(item)})"
-                for item in backups
-            )
-            + "."
-        )
-
-    return "\n".join(lines)
+    return advice_text(
+        "Pick",
+        "No legal picks are available in the current draft state.",
+        recommendation,
+        retrieved_principles,
+        _compact_reason_summary,
+    )
 
 
 def build_pick_advice(

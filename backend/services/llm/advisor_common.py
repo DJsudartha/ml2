@@ -17,6 +17,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 DEFAULT_LOCAL_BACKEND = "tfidf"
 DEFAULT_LOCAL_EMBEDDINGS_MODEL = "all-MiniLM-L6-v2"
 DEFAULT_TOP_PRINCIPLES = 3
+SUPPLEMENTAL_LABEL_THRESHOLD = 0.30
 
 
 class RetrievedPrinciple(TypedDict):
@@ -112,3 +113,59 @@ def rank_principles(
         for index in ranked_indices
     ]
 
+
+def strong_labels(scored_labels: list[tuple[str, float]]) -> list[str]:
+    return [
+        label
+        for label, score in sorted(scored_labels, key=lambda item: item[1], reverse=True)
+        if score >= SUPPLEMENTAL_LABEL_THRESHOLD
+    ]
+
+
+def compact_reason_summary(
+    item: Any,
+    compact_reason: Callable[[str], str],
+    supplemental_labels: Callable[[Any], list[str]],
+) -> str:
+    summary_parts = [compact_reason(reason) for reason in item["reasons"][:2]]
+    for label in supplemental_labels(item):
+        if label not in summary_parts:
+            summary_parts.append(label)
+        if len(summary_parts) >= 2:
+            break
+
+    if not summary_parts:
+        return "best overall score"
+    return "; ".join(summary_parts[:2])
+
+
+def advice_text(
+    verb: str,
+    empty_message: str,
+    recommendation: Any,
+    retrieved_principles: list[RetrievedPrinciple],
+    summarize: Callable[[Any], str],
+) -> str:
+    picks = recommendation.get("recommendations", [])
+    if not picks:
+        return empty_message
+
+    best = picks[0]
+    backups = picks[1:3]
+    lines = [
+        f"{verb} {best['hero']} now.",
+        f"Why: {summarize(best)}.",
+    ]
+    if retrieved_principles:
+        lines.append(f"Focus: {retrieved_principles[0]['title']}.")
+    if backups:
+        lines.append(
+            "Next: "
+            + "; ".join(
+                f"{item['hero']} ({summarize(item)})"
+                for item in backups
+            )
+            + "."
+        )
+
+    return "\n".join(lines)

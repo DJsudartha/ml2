@@ -20,6 +20,10 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def __dir__() -> list[str]:
+    return sorted({*globals(), "simulate_ban_sequence"})
+
+
 def recommend_bans(
     team: str = "blue",
     blue_picks: list[str] | None = None,
@@ -137,8 +141,9 @@ def simulate_bans(
     red_bans: list[str] | None = None,
     top_k: int = 3,
 ) -> dict[str, Any]:
-    from backend.services.modeling.ban_recommender import simulate_ban_sequence
-
+    # A name assigned on this module (e.g. monkeypatched) wins, as when it was imported at the top;
+    # otherwise load the real simulation now.
+    simulate_ban_sequence = globals().get("simulate_ban_sequence") or __getattr__("simulate_ban_sequence")
     return simulate_ban_sequence(
         blue_picks=blue_picks,
         red_picks=red_picks,

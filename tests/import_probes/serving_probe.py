@@ -57,6 +57,8 @@ def main():
     out["legacy_after_app"] = legacy_loaded()
     attempt(out, "pipeline_import",
             lambda: bool(__import__("backend.services.modeling.advisor_pipeline", fromlist=["x"])))
+    pipeline = sys.modules.get("backend.services.modeling.advisor_pipeline")
+    out["dir_lists_export"] = pipeline is not None and "simulate_ban_sequence" in dir(pipeline)
     out["legacy_after_pipeline"] = legacy_loaded()
 
     from backend.services.modeling import contextual_mvp as mvp

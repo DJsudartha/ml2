@@ -203,6 +203,26 @@ def test_pipeline_attribute_access_reaches_the_real_simulation_and_rejects_unkno
         advisor_pipeline.not_a_pipeline_function
 
 
+def test_patching_the_pipeline_attribute_still_redirects_simulate_bans(monkeypatch):
+    # The pre-change module bound the name at import, so assigning or monkeypatching it redirected
+    # the wrapper. The real simulation is guarded so this can never reach trained models or data.
+    from backend.services.modeling import advisor_pipeline, ban_recommender
+
+    def forbidden(**kwargs):
+        raise AssertionError("the real simulation must not run in this test")
+
+    received = []
+    monkeypatch.setattr(ban_recommender, "simulate_ban_sequence", forbidden)
+    monkeypatch.setattr(advisor_pipeline, "simulate_ban_sequence",
+                        lambda **kwargs: received.append(kwargs) or {"patched": True})
+    assert advisor_pipeline.simulate_bans(blue_picks=["a"], top_k=2) == {"patched": True}
+    assert received == [{"blue_picks": ["a"], "red_picks": None, "blue_bans": None, "red_bans": None, "top_k": 2}]
+
+
+def test_dir_still_lists_the_lazy_export_without_importing_it(serving):
+    assert serving["dir_lists_export"] is True
+
+
 # --------------------------------------------------------------------------------- the boundary
 
 def test_importing_the_pipeline_module_loads_no_legacy_module(serving):

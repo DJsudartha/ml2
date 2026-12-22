@@ -17,10 +17,20 @@ describe("catalog parity guard", () => {
     });
   });
 
-  it.each(["Syn alpha", "Syn Alpha ", " Syn Alpha", "Syn-Alpha", "Syn Alhpa"])(
-    "does not normalize a spelling/case/punctuation/spacing difference: %s", (changed) => {
+  const spellingVariants = ["Syn alpha", "Syn Alpha ", " Syn Alpha", "Syn-Alpha", "Syn Alhpa"];
+
+  it.each(spellingVariants)(
+    "detects a spelling/case/punctuation/spacing difference on the frontend side: %s", (changed) => {
       expect(compareCatalogs([changed], ["Syn Alpha"])).toMatchObject({
         missingFromFrontend: ["Syn Alpha"], extraInFrontend: [changed],
+      });
+    },
+  );
+
+  it.each(spellingVariants)(
+    "detects a spelling/case/punctuation/spacing difference on the backend side: %s", (changed) => {
+      expect(compareCatalogs(["Syn Alpha"], [changed])).toMatchObject({
+        missingFromFrontend: [changed], extraInFrontend: ["Syn Alpha"],
       });
     },
   );
@@ -49,10 +59,28 @@ describe("names-only projection", () => {
     }
   });
 
+  it("preserves backend names verbatim, including duplicates, spacing, case and Unicode", () => {
+    const source = '{"simulator_heroes":["Syn A","Syn A"," Syn B","Syn C ","syn c","Syn\\u00a0D","\\uff21"]}';
+    expect(extractSimulatorHeroes(source)).toEqual([
+      "Syn A", "Syn A", " Syn B", "Syn C ", "syn c", "Syn\u00a0D", "\uff21",
+    ]);
+  });
+
+  it("reads synthetic backend names rather than returning a frontend catalog copy", () => {
+    const expected = ["Syn Backend", "Syn Backend", " Syn Spaced", "syn case"];
+    const source = '{"simulator_heroes":["Syn Backend","Syn Backend"," Syn Spaced","syn case"]}';
+    const readFile = vi.fn(() => source);
+
+    expect(readCommittedSimulatorHeroes(readFile)).toEqual(expected);
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(readFile).toHaveBeenCalledWith(expect.stringMatching(/backend.*contextual-v1\.json$/), "utf8");
+  });
+
   it.each([
     '{}', '{"simulator_heroes":42}', '{"simulator_heroes":[]}',
     '{"simulator_heroes":[42]}', '{"simulator_heroes":["Syn A",]}',
     '{"simulator_heroes":["Syn A"]',
+    '{"simulator_heroes":["Syn A"]}x',
     '{"simulator_heroes":["Syn A"],"simulator_heroes":["Syn B"]}',
     '{"simulator_\\u0068eroes":["Syn A"]}',
     '{"simulator_heroes":["Syn A"],"simulator_\\u0068eroes":["Syn B"]}',

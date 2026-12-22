@@ -14,8 +14,8 @@ an already-populated ``sys.modules`` cannot hide a coupling:
   modules, default serving survives xgboost being absent, and ``simulate_bans`` then fails loudly
   (ImportError) when called, never silently.
 
-Inputs are synthetic only: the scorer's ``load_snapshot`` seam is replaced inside the child
-process, the advisors use their default TF-IDF backend, and nothing opens the serving artifact,
+The probes are the scripts in ``tests/import_probes`` (not collected by pytest). Inputs are
+synthetic only: the scorer's ``load_snapshot`` seam is replaced inside the child process, the advisors use their default TF-IDF backend, and nothing opens the serving artifact,
 the golden file, ``backend/data`` or any dataset. The real ``simulate_ban_sequence`` needs
 trained models under ``backend/data`` and is therefore only exercised through a stub of its
 single dependency boundary (``recommend_next_bans``) or not at all.
@@ -44,110 +44,39 @@ LEGACY = (
 )  # pandas is not listed: scikit-learn imports it itself when installed, so it stays loaded
 SIGNATURE = [("blue_picks", None), ("red_picks", None), ("blue_bans", None), ("red_bans", None), ("top_k", 3)]
 
-# Runs in a fresh interpreter: argv = [repo root, JSON config]. Prints one JSON document.
-PROBE = r'''
-import json, sys, types
-root, cfg = sys.argv[1], json.loads(sys.argv[2])
-sys.path.insert(0, root)
-LEGACY = cfg["legacy"]
-# None in sys.modules behaves as "not installed": any import of the name raises ImportError. The
-# optional semantic backend is always blocked: the advisors default to TF-IDF, and importing
-# sentence_transformers drags in torch, which would make every probe take a minute.
-for name in ["sentence_transformers", *cfg.get("block", [])]:
-    sys.modules[name] = None
-out = {}
-def seen():
-    return [m for m in LEGACY if sys.modules.get(m) is not None]
-def attempt(label, call):
-    try:
-        out[label] = {"ok": call()}
-    except BaseException as exc:  # recorded, so a failing step does not hide the later ones
-        out[label] = {"error": type(exc).__name__, "message": str(exc)}
-
-if cfg["mode"] == "stub":
-    calls = []
-    stub = types.ModuleType("backend.services.modeling.ban_recommender")
-    def simulate_ban_sequence(*args, **kwargs):
-        calls.append([list(args), kwargs])
-        return {"stub": True}
-    stub.simulate_ban_sequence = simulate_ban_sequence
-    sys.modules[stub.__name__] = stub
-    from backend.services.modeling import advisor_pipeline as ap
-    from backend.services.modeling.advisor_pipeline import simulate_ban_sequence as exported
-    out["export_is_stub"] = exported is simulate_ban_sequence and ap.simulate_ban_sequence is simulate_ban_sequence
-    attempt("keywords", lambda: ap.simulate_bans(blue_picks=["a"], red_picks=["b"], blue_bans=["c"], red_bans=["d"], top_k=5))
-    attempt("positional", lambda: ap.simulate_bans(["a"], ["b"], ["c"], ["d"], 7))
-    attempt("defaults", lambda: ap.simulate_bans())
-    out["calls"] = calls
-    print(json.dumps(out, sort_keys=True)); sys.exit(0)
-
-from backend.main import app
-out["legacy_after_app"] = seen()
-attempt("pipeline_import", lambda: bool(__import__("backend.services.modeling.advisor_pipeline", fromlist=["x"])))
-out["legacy_after_pipeline"] = seen()
-from backend.services.modeling import contextual_mvp as mvp
-POOL = ["Syn " + n for n in "Alpha Bravo Charlie Delta Echo Foxtrot Golf Hotel India Juliet Kilo Lima".split()]
-snapshot = {
-    "schema_version": 1, "version": "synthetic-import-boundary-v0", "fit_status": "synthetic-fixture",
-    "limitations": {"synthetic": "fixture only"},
-    "counts": {"games": 17, "matches": 5, "examples": 7, "positive_memberships": 11},
-    "simulator_heroes": POOL,
-    "protocol": {"global_uniform_pseudocount": 1, "conditional_prior_memberships": 2,
-                 "weights": {"global": 0.5, "batch": 0.25, "side": 0.125, "ally": 0.0625, "enemy": 0.0625}},
-    "statistics": {"global": {"Syn Alpha": 3, "Syn Bravo": 1, "Syn Charlie": 0}, "batch": {},
-                   "side": {"blue": {}, "red": {}}, "ally": {}, "enemy": {}},
-    "ban_phase_counts": {"1": {"blue": {"Syn Alpha": 2}, "red": {"Syn Bravo": 1}}, "2": {"blue": {}, "red": {}}},
-}
-mvp.load_snapshot = lambda: snapshot
-mvp.hero_pool.cache_clear()
-from fastapi.testclient import TestClient
-client = TestClient(app, raise_server_exceptions=False)
-picks = {"team": "blue", "blue_bans": ["Syn Golf", "Syn Hotel", "Syn India"],
-         "red_bans": ["Syn Juliet", "Syn Kilo", "Syn Lima"], "top_k": 3}
-bans = {"team": "blue", "top_k": 3}
-routes = {}
-for path, body in (("recommend-picks", picks), ("advise-picks", picks), ("recommend-bans", bans),
-                   ("advise-bans", bans), ("wrong-team", {**picks, "team": "red"})):
-    response = client.post("/draft/" + ("recommend-picks" if path == "wrong-team" else path), json=body)
-    routes[path] = [response.status_code, response.json() if response.status_code != 500 else None]
-out["routes"] = routes
-out["legacy_after_routes"] = seen()
-out["loaded"] = sorted(m for m in ("sklearn", "numpy", "backend.services.llm.ban_advisor", "backend.services.llm.pick_advisor")
-                       if m in sys.modules)
-out["backend_modules"] = sorted(m for m in sys.modules if m.startswith("backend."))
-out["direct"] = {"picks": mvp.recommend_picks(**picks), "bans": mvp.recommend_bans(**bans)}
-if cfg.get("simulate"):
-    def simulate():
-        from backend.services.modeling import advisor_pipeline
-        return advisor_pipeline.simulate_bans()
-    attempt("simulate", simulate)
-print(json.dumps(out, sort_keys=True, default=str))
-'''
+PROBES = Path(__file__).with_name("import_probes")
 
 
-def run_probe(**config):
+def run_probe(script, *arguments):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ML2_", "LOCAL_DRAFT_"))}
-    env.update(LOCAL_DRAFT_ADVISOR_BACKEND="tfidf", HF_HUB_OFFLINE="1", PYTHONDONTWRITEBYTECODE="1")
-    config = {"legacy": list(LEGACY), **config}
-    proc = subprocess.run([sys.executable, "-I", "-c", PROBE, str(ROOT), json.dumps(config)],
+    env.update(LOCAL_DRAFT_ADVISOR_BACKEND="tfidf", HF_HUB_OFFLINE="1")
+    proc = subprocess.run([sys.executable, "-I", "-B", str(PROBES / script), str(ROOT), *arguments],
                           cwd=ROOT, env=env, capture_output=True, text=True, timeout=600, check=False)
     assert proc.returncode == 0, proc.stderr[-2000:]
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
+def run_serving_probe(**config):
+    return run_probe("serving_probe.py", json.dumps({"legacy": list(LEGACY), **config}))
+
+
+def parameters(function):
+    return [(p.name, p.default) for p in inspect.signature(function).parameters.values()]
+
+
 @pytest.fixture(scope="module")
 def serving():
-    return run_probe(mode="serve")
+    return run_serving_probe()
 
 
 @pytest.fixture(scope="module")
 def serving_without_legacy_dependencies():
-    return run_probe(mode="serve", block=["xgboost"], simulate=True)
+    return run_serving_probe(block=["xgboost"], simulate=True)
 
 
 @pytest.fixture(scope="module")
 def stubbed_boundary():
-    return run_probe(mode="stub")
+    return run_probe("stub_probe.py")
 
 
 # ------------------------------------------------------------------ behavior that must not change
@@ -204,15 +133,13 @@ def test_simulate_ban_sequence_stays_importable_from_the_pipeline_module(stubbed
 def test_simulate_bans_signature_is_unchanged():
     from backend.services.modeling import advisor_pipeline
 
-    parameters = inspect.signature(advisor_pipeline.simulate_bans).parameters.values()
-    assert [(p.name, p.default) for p in parameters] == SIGNATURE
+    assert parameters(advisor_pipeline.simulate_bans) == SIGNATURE
 
 
 def test_retained_ban_recommender_module_keeps_its_callables():
     from backend.services.modeling import ban_recommender
 
-    parameters = inspect.signature(ban_recommender.simulate_ban_sequence).parameters.values()
-    assert [(p.name, p.default) for p in parameters] == SIGNATURE
+    assert parameters(ban_recommender.simulate_ban_sequence) == SIGNATURE
     assert callable(ban_recommender.recommend_next_bans) and callable(ban_recommender.resolve_next_ban_turn)
 
 

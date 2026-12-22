@@ -35,7 +35,7 @@
 - Treat `backend/main.py` as the active backend app entrypoint.
 - Treat `backend/api/draft.py` and `backend/services/modeling/advisor_pipeline.py` as the active API flow.
 - The four `POST /draft/*` routes score candidates in `backend/services/modeling/contextual_mvp.py`, which reads the committed artifact `backend/services/modeling/mvp_artifacts/contextual-v1.json`. See `docs/backend-recommendation-mvp.md`.
-- `ban_recommender.py` and `pick_recommender.py` (XGBoost rankers) are not on the route path. `advisor_pipeline.py` loads `simulate_ban_sequence` from the ban module lazily (inside `simulate_bans`, or on attribute access), so serving requests never import xgboost or the feature stack; `tests/test_serving_import_boundary.py` pins this. Treat the rest as retained code for scripts and direct callers.
+- `ban_recommender.py` and `pick_recommender.py` (XGBoost rankers) are not on the route path. `advisor_pipeline.py` loads `simulate_ban_sequence` from the ban module lazily (inside `simulate_bans`, or on attribute access), so serving never imports xgboost or the feature stack. Treat the rest as retained code for scripts and direct callers.
 - `backend/models/draft_model.py` is legacy and does not match the current documented app flow. Do not treat it as the primary source of truth unless the task explicitly targets legacy code.
 
 ## Working Rules

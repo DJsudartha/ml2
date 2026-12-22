@@ -19,6 +19,7 @@
 !backend/services/common/hero_grade_utils.py
 !backend/services/llm/
 !backend/services/llm/__init__.py
+!backend/services/llm/advisor_common.py
 !backend/services/llm/ban_advisor.py
 !backend/services/llm/pick_advisor.py
 !backend/services/llm/draft_principles.py

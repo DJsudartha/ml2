@@ -411,3 +411,22 @@ def test_a_malformed_recommendation_follows_the_same_difference(advisor):
     else:
         with pytest.raises(KeyError, match=advisor.missing_key):
             _advice(advisor, broken)
+
+
+# --------------------------------------------------------------------- module-level names callers can patch
+
+def test_the_module_level_helpers_remain_the_seams_the_advisor_reads(monkeypatch, advisor):
+    monkeypatch.setattr(advisor.module, "_local_top_principles", lambda: 1)
+    monkeypatch.setattr(advisor.module, "_local_backend_preference", lambda: "tfidf")
+    monkeypatch.setattr(advisor.module, "_local_embeddings_model", lambda: "unused")
+
+    assert [p["id"] for p in _advice(advisor)["retrieved_principles"]] == advisor.ids[:1]
+
+
+def test_the_module_level_constants_and_types_remain_importable(advisor):
+    module = advisor.module
+
+    assert (module.DEFAULT_LOCAL_BACKEND, module.DEFAULT_LOCAL_EMBEDDINGS_MODEL, module.DEFAULT_TOP_PRINCIPLES) == (
+        "tfidf", "all-MiniLM-L6-v2", 3)
+    assert {module.RetrievedPrinciple, module.EmbeddingEncoder, module.QueryVectorizer, module.ROOT_DIR}
+    assert callable(module._principle_documents) and callable(module._compact_reason_summary)

@@ -33,7 +33,6 @@ except ImportError:
     SentenceTransformer = None
 
 
-
 class ScoreComponents(TypedDict):
     prior_score: float
     context_peak: float

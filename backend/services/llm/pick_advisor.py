@@ -5,7 +5,6 @@ from pathlib import Path
 import sys
 from typing import TypedDict
 
-
 from backend.services.llm.advisor_common import (
     DEFAULT_LOCAL_BACKEND as DEFAULT_LOCAL_BACKEND,  # re-exported: part of the module's public surface
     DEFAULT_LOCAL_EMBEDDINGS_MODEL as DEFAULT_LOCAL_EMBEDDINGS_MODEL,
@@ -32,7 +31,6 @@ try:
     from sentence_transformers import SentenceTransformer
 except ImportError:
     SentenceTransformer = None
-
 
 
 class ScoreComponents(TypedDict):

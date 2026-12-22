@@ -203,6 +203,19 @@ def test_pipeline_attribute_access_reaches_the_real_simulation_and_rejects_unkno
         advisor_pipeline.not_a_pipeline_function
 
 
+def test_wildcard_import_binds_the_same_public_names_as_before():
+    # Literal copy of what ``from advisor_pipeline import *`` bound on origin/main (171d7d4), taken by
+    # running that source. A star import is explicit, so it may load the legacy stack, as it did.
+    expected = {"Any", "advise_bans", "advise_picks", "annotations", "build_ban_advice", "build_pick_advice",
+                "recommend_bans", "recommend_next_bans", "recommend_next_picks", "recommend_picks",
+                "simulate_ban_sequence", "simulate_bans"}
+    namespace = {}
+    exec("from backend.services.modeling.advisor_pipeline import *", namespace)
+    assert {name for name in namespace if name != "__builtins__"} == expected
+    from backend.services.modeling import ban_recommender
+    assert namespace["simulate_ban_sequence"] is ban_recommender.simulate_ban_sequence
+
+
 def test_patching_the_pipeline_attribute_still_redirects_simulate_bans(monkeypatch):
     # The pre-change module bound the name at import, so assigning or monkeypatching it redirected
     # the wrapper. The real simulation is guarded so this can never reach trained models or data.

@@ -10,6 +10,16 @@ from backend.services.modeling.contextual_mvp import (
 )
 
 
+# Exactly what ``from ... import *`` bound before the legacy import became lazy; naming
+# ``simulate_ban_sequence`` makes an explicit star import load it through ``__getattr__``.
+__all__ = [
+    "Any", "advise_bans", "advise_picks", "annotations", "build_ban_advice", "build_pick_advice",
+    "recommend_bans", "recommend_next_bans", "recommend_next_picks", "recommend_picks",
+    "simulate_ban_sequence",  # noqa: F822  (resolved lazily by __getattr__)
+    "simulate_bans",
+]
+
+
 def __getattr__(name: str) -> Any:
     # The retained XGBoost-era simulation (pandas, xgboost, feature stack) is not on the serving
     # path. Keep ``advisor_pipeline.simulate_ban_sequence`` reachable, but load it on first use.

@@ -11,21 +11,14 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 
-SOURCE_SHA256 = "2db7d7456e1c66794e6c9fc2ab1c27bdbdb46d1ce0df3b89409f9ec0834b9657"
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from backend.services.modeling.mvp_constants import ALLOWED_GAMES, BATCHES, SOURCE_SHA256  # noqa: E402
+
 PAYLOAD_SHA256 = "06d622ed38f909c5d8ee914c82f474b5bd1a968bde29cadb0159225d33f23fd3"
-ALLOWED_GAMES = tuple(sorted(
-    "MPL_Indonesia_Season_18_Regular_Season_games.json::" + suffix
-    for suffix in (
-        "series33::game1::1", "series34::game1::2", "series1::game1::1",
-        "series5::game1::1", "series15::game1::1", "series21::game1::1",
-        "series47::game1::1", "series54::game1::1", "series3::game1::1",
-        "series20::game1::1", "series28::game1::1", "series56::game1::2",
-        "series65::game1::2", "series7::game1::1", "series23::game1::2",
-        "series31::game1::2", "series45::game1::1",
-    )
-))
-BATCHES = ("B1", "R1,R2", "B2,B3", "R3", "R4", "B4,B5", "R5")
 
 
 def digest(value):

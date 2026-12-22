@@ -13,7 +13,7 @@ import math
 import os
 from pathlib import Path
 
-from backend.scripts.export_backend_mvp import ALLOWED_GAMES, BATCHES, SOURCE_SHA256
+from backend.services.modeling.mvp_constants import ALLOWED_GAMES, BATCHES, SOURCE_SHA256
 from backend.services.modeling.ban_constants import BAN_SEQUENCE
 from backend.services.modeling.pick_constants import PICK_SEQUENCE
 

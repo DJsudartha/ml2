@@ -76,6 +76,10 @@ def main():
                                              "backend.services.llm.pick_advisor") if name in sys.modules)
     out["backend_modules"] = sorted(name for name in sys.modules if name.startswith("backend."))
     out["direct"] = {"picks": mvp.recommend_picks(**PICKS), "bans": mvp.recommend_bans(**BANS)}
+    if config.get("control"):  # positive control: really import the legacy module, then re-measure
+        attempt(out, "control_import",
+                lambda: bool(__import__("backend.services.modeling.ban_recommender", fromlist=["x"])))
+        out["legacy_after_control_import"] = legacy_loaded()
     if config.get("simulate"):
         def simulate():
             from backend.services.modeling import advisor_pipeline

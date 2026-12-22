@@ -38,9 +38,14 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELING = "backend.services.modeling"
-LEGACY = (
+SIMULATION_CLOSURE = (  # what importing the retained ban simulation pulls in
     f"{MODELING}.ban_recommender", f"{MODELING}.features", f"{MODELING}.feature_engineering_profile",
-    f"{MODELING}.hero_power_model", "backend.services.common.hero_grade_utils", "xgboost",
+    f"{MODELING}.hero_power_model", "backend.services.common.hero_grade_utils",
+)
+LEGACY = (  # none of these may load on the serving path
+    *SIMULATION_CLOSURE, "xgboost",
+    *(f"{MODELING}.{name}" for name in ("pick_recommender", "pick_signal_model", "pick_order_profiles",
+                                         "dataset_builder", "training", "ban_training", "pick_training")),
 )  # pandas is not listed: scikit-learn imports it itself when installed, so it stays loaded
 SIGNATURE = [("blue_picks", None), ("red_picks", None), ("blue_bans", None), ("red_bans", None), ("top_k", 3)]
 
@@ -66,7 +71,7 @@ def parameters(function):
 
 @pytest.fixture(scope="module")
 def serving():
-    return run_serving_probe()
+    return run_serving_probe(control=True)
 
 
 @pytest.fixture(scope="module")
@@ -144,7 +149,7 @@ def test_retained_ban_recommender_module_keeps_its_callables():
 
 
 def test_retained_ban_recommender_cli_still_starts(tmp_path):
-    proc = subprocess.run([sys.executable, "-I", "-c",
+    proc = subprocess.run([sys.executable, "-I", "-B", "-c",
                            f"import sys, runpy; sys.path.insert(0, {str(ROOT)!r}); sys.argv = ['x', '--help']; "
                            f"runpy.run_module('{MODELING}.ban_recommender', run_name='__main__')"],
                           cwd=tmp_path, capture_output=True, text=True, timeout=300, check=False)
@@ -176,12 +181,26 @@ def test_container_allowlist_still_ships_the_serving_and_legacy_closures(serving
     allowed = {line[1:].strip() for line in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
                if line.startswith("!")}
     missing = []
-    for module in set(serving["backend_modules"]) | set(LEGACY[:5]):
+    for module in set(serving["backend_modules"]) | set(SIMULATION_CLOSURE):
         base = module.replace(".", "/")
         files = {name for name in (base + ".py", base + "/__init__.py") if (ROOT / name).exists()}
         if not files <= allowed:  # a namespace package has no file to ship
             missing.append(module)
     assert missing == []
+
+
+def test_the_detector_sees_the_legacy_modules_once_they_are_really_imported(serving):
+    # Positive control: without it an empty list could mean "nothing loaded" or "nothing detected".
+    assert {*SIMULATION_CLOSURE, "xgboost"} <= set(serving["legacy_after_control_import"])
+
+
+def test_pipeline_attribute_access_reaches_the_real_simulation_and_rejects_unknown_names():
+    from backend.services.modeling import advisor_pipeline, ban_recommender
+    from backend.services.modeling.advisor_pipeline import simulate_ban_sequence
+
+    assert simulate_ban_sequence is ban_recommender.simulate_ban_sequence
+    with pytest.raises(AttributeError, match="has no attribute 'not_a_pipeline_function'"):
+        advisor_pipeline.not_a_pipeline_function
 
 
 # --------------------------------------------------------------------------------- the boundary

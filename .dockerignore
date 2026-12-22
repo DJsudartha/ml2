@@ -27,6 +27,7 @@
 !backend/services/modeling/__init__.py
 !backend/services/modeling/advisor_pipeline.py
 !backend/services/modeling/contextual_mvp.py
+!backend/services/modeling/mvp_constants.py
 !backend/services/modeling/ban_constants.py
 !backend/services/modeling/pick_constants.py
 !backend/services/modeling/ban_recommender.py

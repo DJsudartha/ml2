@@ -1,10 +1,10 @@
 import { X } from "lucide-react";
-import type { Hero } from "../types/draft";
+import type { Hero, Team } from "../types/draft";
 
 type Props = {
   heroes: Hero[];
   activeIndex: number;
-  side: "blue" | "red";
+  side: Team;
   align: "left" | "right";
 };
 

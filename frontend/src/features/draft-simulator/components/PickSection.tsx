@@ -1,9 +1,9 @@
 import { User, ChevronRight, ChevronLeft } from "lucide-react";
-import type { Hero } from "../types/draft";
+import type { Hero, Team } from "../types/draft";
 
 interface PickSectionProps {
   picks: Hero[];
-  team: "blue" | "red";
+  team: Team;
   currentPickIndex?: number;
 }
 

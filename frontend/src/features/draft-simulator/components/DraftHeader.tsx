@@ -1,9 +1,9 @@
-import type { DraftStep } from "../types/draft";
+import type { DraftStep, Team } from "../types/draft";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
 type Props = {
   currentAction: "ban" | "pick" | "complete";
-  currentTeam: "blue" | "red" | null;
+  currentTeam: Team | null;
   timeRemaining: number;
   hasDraftStarted: boolean;
   phase?: DraftStep["phase"];

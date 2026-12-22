@@ -1,8 +1,8 @@
-import type { Recommendation } from "../types/draft";
+import type { Recommendation, Team } from "../types/draft";
 import { getHeroImage } from "../../../shared/utils/HeroImage";
 
 type RecommendationBoxProps = {
-  team: "blue" | "red";
+  team: Team;
   recommendations: Recommendation[];
   visible: boolean;
   status: "connecting" | "processing" | "ready" | "unavailable";

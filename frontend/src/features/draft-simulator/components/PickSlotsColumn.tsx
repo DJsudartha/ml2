@@ -1,10 +1,10 @@
-import type { Hero } from "../types/draft";
+import type { Hero, Team } from "../types/draft";
 
 type Props = {
   heroes: Hero[];
   currentAction: "ban" | "pick" | "complete";
-  currentTeam: "blue" | "red" | null;
-  side: "blue" | "red";
+  currentTeam: Team | null;
+  side: Team;
 };
 
 export function PickSlotsColumn({

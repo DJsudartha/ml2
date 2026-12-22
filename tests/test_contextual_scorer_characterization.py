@@ -5,8 +5,17 @@ Scope (issue #138, parent #137): test-only. These tests record what
 ``/draft/*`` routes do today, so later import, constant and forwarding refactors can be judged
 against independent expectations. They do NOT validate model quality and say nothing about the
 committed serving artifact: every test runs against a small synthetic snapshot injected through
-the module's ``load_snapshot`` seam. A guard in the autouse fixture makes any read of the real
-artifact file fail, and none of these tests touches the golden file or ``backend/data``.
+the module's ``load_snapshot`` seam; none of them is given a path to the golden file or to
+``backend/data``.
+
+Protected-data tripwire: an autouse ``ReadGuard`` refuses, and records (so a swallowed error
+still fails the test), any ``open`` of the real serving artifact, ``tests/mvp_golden.json``,
+``backend/data`` or ``private`` through ``builtins.open``, ``io.open``, ``os.open`` and
+``Path.open/read_bytes/read_text``, whether the path is absolute, relative, ``..``-segmented,
+symlinked, bytes or differently cased. It is an in-process tripwire, not a sandbox: it cannot
+see C-extension readers, subprocesses, ``mmap``, directory listings or descriptors opened
+earlier, so the real protection is that the scorer reads the injected snapshot. The guard itself
+is verified only with harmless synthetic files under ``tmp_path``.
 
 How this extends the existing suites (tests/test_contextual_mvp.py, tests/test_draft_api.py):
 those pin the real artifact's seven batches, strict-turn rejection and mocked route forwarding.
@@ -32,13 +41,17 @@ Tests that compare two calls to each other (permutations, route versus scorer, r
 are relative checks and are named accordingly. Behavior that looks questionable is pinned as
 *current* behavior and flagged in the test name; it is reported, not repaired here.
 Hero names carry a "Syn " prefix so none can be mistaken for a real catalog hero.
+Mutation check (how sensitivity to scorer changes was shown): tests/mutation/README.md.
 """
 from __future__ import annotations
 
+import builtins
 from collections import namedtuple
 from copy import deepcopy
 from fractions import Fraction as F
+import io
 import json
+import os
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -74,8 +87,15 @@ def _snapshot():
             "global": {"Syn Alpha": 4, "Syn Bravo": 2, "Syn Charlie": 1, "Syn Delta": 1, "Syn Echo": 2, "Syn Foxtrot": 0},
             "batch": {"B1": {"Syn Alpha": 2, "Syn Bravo": 1}, "B2,B3": {"Syn Charlie": 3}},
             "side": {"blue": {"Syn Alpha": 3, "Syn Charlie": 1}, "red": {"Syn Bravo": 2, "Syn Delta": 1}},
-            "ally": {"Syn Alpha": {"Syn Bravo": 2}, "Syn Bravo": {"Syn Alpha": 1, "Syn Delta": 1}},
-            "enemy": {"Syn Charlie": {"Syn Alpha": 1}, "Syn Delta": {"Syn Delta": 2}},
+            # Golf..November sit in the canonical late-pair states (counts 2, 4, 8). Each carries a
+            # different conditional row, so trimming the wrong pick, the wrong side or nothing
+            # changes every visible score (see LATE_PAIRS).
+            "ally": {"Syn Alpha": {"Syn Bravo": 2}, "Syn Bravo": {"Syn Alpha": 1, "Syn Delta": 1},
+                     "Syn Golf": {"Syn Charlie": 2, "Syn Echo": 1}, "Syn Hotel": {"Syn Delta": 2, "Syn Foxtrot": 1},
+                     "Syn Juliet": {"Syn Echo": 3, "Syn Delta": 1}, "Syn Kilo": {"Syn Foxtrot": 2},
+                     "Syn November": {"Syn Bravo": 3, "Syn Foxtrot": 1}},
+            "enemy": {"Syn Charlie": {"Syn Alpha": 1}, "Syn Delta": {"Syn Delta": 2},
+                      "Syn Lima": {"Syn Foxtrot": 2, "Syn Bravo": 1}, "Syn Mike": {"Syn Bravo": 2}},
         },
         "ban_phase_counts": {
             "1": {"blue": {"Syn Alpha": 3, "Syn Bravo": 1, "Syn Echo": 0}, "red": {"Syn Bravo": 2, "Syn Charlie": 2}},
@@ -84,27 +104,65 @@ def _snapshot():
     }
 
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROTECTED_PATHS = (mvp.ARTIFACT, REPO_ROOT / "tests" / "mvp_golden.json", REPO_ROOT / "backend" / "data",
+                   REPO_ROOT / "private")
+
+
+class ReadGuard:
+    """Refuse (and record) any attempt to open a path at or below a protected root."""
+
+    def __init__(self, roots):
+        self.roots = tuple(self._resolve(root) for root in roots)
+        self.violations = []
+
+    @staticmethod
+    def _resolve(path):
+        return os.path.normcase(os.path.realpath(os.fsdecode(os.fspath(path))))
+
+    def blocks(self, target):
+        try:
+            resolved = self._resolve(target)
+        except (TypeError, ValueError):  # a file descriptor or other non-path: nothing to judge
+            return False
+        return any(resolved == root or resolved.startswith(root + os.sep) for root in self.roots)
+
+    def _check(self, target):
+        if self.blocks(target):
+            self.violations.append(os.fsdecode(os.fspath(target)))
+            raise AssertionError(f"characterization tests must never open a protected path: {target}")
+
+    def _function(self, real):
+        def guarded(*args, **kwargs):
+            self._check(args[0] if args else kwargs.get("file", kwargs.get("path")))
+            return real(*args, **kwargs)
+        return guarded
+
+    def _method(self, real):
+        def guarded(path, *args, **kwargs):
+            self._check(path)
+            return real(path, *args, **kwargs)
+        return guarded
+
+    def install(self, monkeypatch):
+        for module, name in ((builtins, "open"), (io, "open"), (os, "open")):
+            monkeypatch.setattr(module, name, self._function(getattr(module, name)))
+        for name in ("open", "read_bytes", "read_text"):
+            monkeypatch.setattr(Path, name, self._method(getattr(Path, name)))
+
+
 @pytest.fixture(autouse=True)
-def synthetic_serving_state(monkeypatch, tmp_path):
+def read_guard(monkeypatch):
+    guard = ReadGuard(PROTECTED_PATHS)
+    guard.install(monkeypatch)
     snapshot = _snapshot()
-    real_artifact = mvp.ARTIFACT
-    originals = {name: getattr(Path, name) for name in ("read_bytes", "read_text")}
-
-    def guarded(name):
-        def read(self, *args, **kwargs):
-            if self == real_artifact:
-                raise AssertionError("characterization tests must never read the real serving artifact")
-            return originals[name](self, *args, **kwargs)
-        return read
-
-    for name in originals:
-        monkeypatch.setattr(Path, name, guarded(name))
     monkeypatch.setattr(mvp, "load_snapshot", lambda: snapshot)
     monkeypatch.delenv("ML2_SIMULATOR_HERO_POOL", raising=False)
     monkeypatch.delenv("ML2_DISABLED_HEROES", raising=False)
     mvp.hero_pool.cache_clear()
-    yield
+    yield guard
     mvp.hero_pool.cache_clear()
+    assert not guard.violations, f"a test tried to open protected paths: {guard.violations}"
 
 
 # Hand-written chronology (independent of the module's sequence constants).
@@ -276,6 +334,44 @@ def test_second_pair_member_state_scores_like_the_state_before_the_pair_started(
     for hero, score in scores(after).items():
         assert score == scores(before)[hero]
     assert after["remaining_selections"] == 1 and before["remaining_selections"] == 2
+
+
+LatePair = namedtuple("LatePair", "count team trimmed wrong")
+# `trimmed` is the worked score of each visible observed hero in rank order (exact fractions from
+# the documented mixture). `wrong` holds the worked scores a mistaken trim would give instead:
+# the pair member left in context, the first-listed pick dropped, or the other side trimmed.
+LATE_PAIRS = [
+    LatePair(2, "red",  # red's R1,R2 pair is open after Hotel; the context is blue Golf only
+             {"Syn Alpha": F(37, 128), "Syn Bravo": F(143, 640), "Syn Echo": F(111, 640),
+              "Syn Delta": F(9, 64), "Syn Charlie": F(37, 320), "Syn Foxtrot": F(37, 640)},
+             {"Hotel left in context": {"Syn Alpha": F(71, 256), "Syn Bravo": F(277, 1280),
+                                        "Syn Echo": F(213, 1280), "Syn Delta": F(103, 640),
+                                        "Syn Charlie": F(71, 640), "Syn Foxtrot": F(87, 1280)}}),
+    LatePair(4, "blue",  # blue's B2,B3 pair is open after Juliet; allies Golf, enemies Hotel, India
+             {"Syn Alpha": F(223, 768), "Syn Charlie": F(551, 1920), "Syn Echo": F(191, 1280),
+              "Syn Bravo": F(35, 256), "Syn Delta": F(35, 384), "Syn Foxtrot": F(35, 768)},
+             {"Juliet left in context": {"Syn Alpha": F(445, 1536), "Syn Charlie": F(351, 1280),
+                                         "Syn Echo": F(81, 512), "Syn Bravo": F(349, 2560),
+                                         "Syn Delta": F(123, 1280), "Syn Foxtrot": F(349, 7680)},
+              "first-listed Golf dropped": {"Syn Alpha": F(37, 128), "Syn Charlie": F(251, 960),
+                                            "Syn Echo": F(107, 640), "Syn Bravo": F(87, 640),
+                                            "Syn Delta": F(97, 960), "Syn Foxtrot": F(29, 640)}}),
+    LatePair(8, "blue",  # blue's B4,B5 pair is open after November; only Bravo, Foxtrot stay visible
+             {"Syn Bravo": F(1061, 6144), "Syn Foxtrot": F(1301, 18432)},
+             {"November left in context": {"Syn Bravo": F(923, 5120), "Syn Foxtrot": F(361, 5120)},
+              "first-listed Golf dropped": {"Syn Bravo": F(5617, 30720), "Syn Foxtrot": F(6817, 92160)},
+              "red's Mike dropped instead": {"Syn Bravo": F(5357, 30720), "Syn Foxtrot": F(2239, 30720)}}),
+]
+
+
+@pytest.mark.parametrize("case", LATE_PAIRS, ids=lambda case: f"count{case.count}-{case.team}")
+def test_late_open_pair_context_drops_only_the_last_listed_member_of_the_side_on_turn(case):
+    result = mvp.recommend_picks(team=case.team, **pick_state(case.count), top_k=20)
+    assert heroes(result)[:len(case.trimmed)] == list(case.trimmed)
+    assert_scores(result, case.trimmed)
+    for variant, wrong in case.wrong.items():  # each mistaken trim must be visibly different
+        for hero, value in wrong.items():
+            assert scores(result)[hero] != close(value), f"{variant}: {hero} cannot be told apart"
 
 
 def test_open_pair_member_is_the_last_listed_pick_current_behavior():
@@ -697,10 +793,86 @@ def test_repeated_calls_are_deterministic_for_both_actions():
     assert mvp.recommend_bans(team="blue", **ban_state(0)) == mvp.recommend_bans(team="blue", **ban_state(0))
 
 
-def test_fixture_blocks_any_read_of_the_real_serving_artifact():
-    for read in (mvp.ARTIFACT.read_bytes, mvp.ARTIFACT.read_text):
-        with pytest.raises(AssertionError, match="must never read the real serving artifact"):
-            read()
+def test_fixture_guard_covers_the_real_artifact_golden_file_and_data_without_opening_them(read_guard):
+    assert read_guard.blocks(mvp.ARTIFACT)
+    assert read_guard.blocks(REPO_ROOT / "tests" / "mvp_golden.json")
+    assert read_guard.blocks(REPO_ROOT / "backend" / "data" / "raw" / "anything.csv")
+    assert read_guard.blocks(REPO_ROOT / "private" / "review" / "frame.png")
+    assert not read_guard.blocks(REPO_ROOT / "backend" / "services" / "modeling" / "contextual_mvp.py")
+    assert not read_guard.blocks(REPO_ROOT / "backend" / "data_neighbour.txt")  # prefix is not containment
+
+
+def _guarded_tmp(tmp_path, monkeypatch):
+    protected = tmp_path / "protected"
+    protected.mkdir()
+    (protected / "synthetic.bin").write_bytes(b"SYNTHETIC-SENTINEL")
+    (tmp_path / "protected-neighbour").mkdir()
+    (tmp_path / "protected-neighbour" / "open.txt").write_text("fine")
+    guard = ReadGuard([protected])
+    guard.install(monkeypatch)
+    return protected / "synthetic.bin", guard
+
+
+def _symlinked(tmp_path, target):
+    link = tmp_path / "alias.bin"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    return link
+
+
+READ_ROUTES = {
+    "builtins.open": lambda p: open(p, "rb"),
+    "open(file=...)": lambda p: open(file=p),
+    "io.open": lambda p: io.open(p, "rb"),
+    "os.open": lambda p: os.open(p, os.O_RDONLY),
+    "Path.open": lambda p: Path(os.fsdecode(p)).open("rb"),
+    "Path.read_bytes": lambda p: Path(os.fsdecode(p)).read_bytes(),
+    "Path.read_text": lambda p: Path(os.fsdecode(p)).read_text(),
+    "Path.open write mode": lambda p: Path(os.fsdecode(p)).open("ab"),
+}
+PATH_FORMS = {
+    "absolute": lambda tmp, target: target,
+    "dot-dot segments": lambda tmp, target: tmp / "protected" / ".." / "protected" / target.name,
+    "relative to cwd": lambda tmp, target: Path("protected") / target.name,
+    "bytes": lambda tmp, target: os.fsencode(target),
+    "symlink": lambda tmp, target: _symlinked(tmp, target),
+    "upper case": lambda tmp, target: Path(str(target).upper()) if os.name == "nt" else pytest.skip("case-sensitive"),
+}
+
+
+@pytest.mark.parametrize("form", PATH_FORMS)
+@pytest.mark.parametrize("route", READ_ROUTES)
+def test_read_guard_refuses_every_route_and_path_form_for_a_synthetic_protected_file(
+        route, form, tmp_path, monkeypatch):
+    target, guard = _guarded_tmp(tmp_path, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    path = PATH_FORMS[form](tmp_path, target)
+    with pytest.raises(AssertionError, match="never open a protected path"):
+        READ_ROUTES[route](path)
+    assert len(guard.violations) == 1
+
+
+def test_read_guard_records_a_refusal_even_if_the_caller_swallows_it(tmp_path, monkeypatch):
+    target, guard = _guarded_tmp(tmp_path, monkeypatch)
+    try:
+        target.read_bytes()
+    except Exception:  # noqa: BLE001 - the swallowing is the scenario under test
+        pass
+    assert [Path(v).name for v in guard.violations] == ["synthetic.bin"]
+
+
+def test_read_guard_leaves_unprotected_paths_and_descriptors_alone(tmp_path, monkeypatch):
+    target, guard = _guarded_tmp(tmp_path, monkeypatch)
+    neighbour = tmp_path / "protected-neighbour" / "open.txt"
+    assert neighbour.read_text() == "fine" and neighbour.read_bytes() == b"fine"
+    with open(neighbour, "rb") as handle, io.open(neighbour, "rb") as again:
+        assert handle.read() == again.read() == b"fine"
+    descriptor = os.open(neighbour, os.O_RDONLY)
+    with open(descriptor, "rb") as handle:  # descriptors carry no path to judge
+        assert handle.read() == b"fine"
+    assert guard.violations == [] and target.name == "synthetic.bin"
 
 
 # ------------------------------------------------------------------------------- API seam

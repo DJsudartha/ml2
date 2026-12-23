@@ -1,2 +1,4 @@
 backend/services/modeling/mvp_artifacts/contextual-v1.json -text
 experimental/candidate_source_recovery/*.json -text whitespace=cr-at-eol
+tests/fixtures/selector_isolation/*.json text eol=lf
+tests/fixtures/exporter_isolation/*.json text eol=lf

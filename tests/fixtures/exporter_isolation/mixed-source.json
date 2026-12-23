@@ -1,0 +1,1 @@
+{"schema_version":1,"kind":"prediction_free_holdout_cases","games":[{"game_id":"synthetic-game","match_id":"synthetic-match","game_no":1,"known_heroes":{"blue":["SYNTHETIC_MIXED_PAYLOAD_DO_NOT_RELEASE"]},"frame":"/forbidden/canary.json"}]}

@@ -16,9 +16,11 @@ from backend.services.data.pick_order_exclusions import validate_exclusion_regis
 POLICY_KIND = "pick_order_reconstruction_qualification"
 METRIC_VERSION = "exact-unordered-seven-batch-order-v1"
 BATCH_SIZES = (1, 2, 2, 1, 1, 2, 1)
+PROTECTED_EXCLUSION_REASONS = {"reserved_evaluation", "retired_holdout"}
 TARGETS = ("minimum_order_precision", "minimum_coverage", "minimum_calibration_qualified_games",
            "minimum_evaluation_games", "minimum_evaluation_qualified_games")
 NEXT_ACTIONS = {
+    "calibration_contains_protected_match": "Preserve reserved and retired matches; freeze eligible calibration material. The exclusion registry provides no release or reallocation authority.",
     "concrete_policy_approval_missing": "Obtain explicit approval of the exact frozen policy bytes before opening evaluation results.",
     "synthetic_evidence_only": "Supply authorized real independent evidence; synthetic success is only a software check.",
     "evaluation_reference_contaminated": "Retire the contaminated evaluation and freeze a fresh match-disjoint independent selection.",
@@ -112,6 +114,11 @@ def date_bounds(value):
         raise QualificationError("invalid_or_ambiguous_freeze_time") from exc
 
 
+def protected_registry_matches(exclusions):
+    return {row["liquipedia_match_id"] for row in exclusions["entries"]
+            if row["reason"] in PROTECTED_EXCLUSION_REASONS}
+
+
 def load_manifests(args, now):
     calibration, cal_hash = read_document(args.calibration_manifest)
     evaluation, eval_hash = read_document(args.evaluation_manifest)
@@ -150,9 +157,11 @@ def load_manifests(args, now):
     layouts = {row["layout_id"] for row in calibration["games"] + evaluation["games"]}
     if len(layouts) > 1:
         raise QualificationError("one_layout_per_policy_required")
-    excluded = {(row["layout_id"], row["liquipedia_match_id"]) for row in exclusions["entries"]}
-    if eval_matches & excluded:
+    excluded_matches = {row["liquipedia_match_id"] for row in exclusions["entries"]}
+    if {row["match_id"] for row in evaluation["games"]} & excluded_matches:
         raise QualificationError("evaluation_contains_excluded_match")
+    if {row["match_id"] for row in calibration["games"]} & protected_registry_matches(exclusions):
+        raise QualificationError("calibration_contains_protected_match")
     if (evaluation.get("calibration_manifest_sha256") != cal_hash or
             evaluation.get("exclusion_registry_sha256") != exclusion_hash or
             not is_hash(evaluation.get("requirements_sha256"))):
@@ -505,6 +514,7 @@ def metadata_preflight(args):
         blockers.add("custodian_role_overlap_unaudited")
     excluded_matches = {row["liquipedia_match_id"] for row in exclusions["entries"]}
     excluded_games = {row["game_id"] for row in exclusions["entries"]}
+    protected_matches = protected_registry_matches(exclusions)
     for row in games:
         exposure = row["exposure"]
         evaluation = row["partition"] == "qualification_evaluation"
@@ -515,13 +525,15 @@ def metadata_preflight(args):
             blockers.add("exclusion_status_conflict")
         if evaluation and (listed or row["exclusion_status"] == "excluded"):
             blockers.add("evaluation_contains_excluded_match")
+        if not evaluation and row["match_id"] in protected_matches:
+            blockers.add("calibration_contains_protected_match")
         lineage = row["historical_holdout_lineage"]
         if lineage == "unresolved":
             blockers.add("historical_holdout_lineage_unresolved")
         elif lineage == "protected":
             blockers.add("protected_holdout")
-        elif evaluation and lineage == "retired":
-            blockers.add("retired_holdout_not_untouched")
+        elif lineage == "retired":
+            blockers.add("retired_holdout_not_untouched" if evaluation else "calibration_contains_protected_match")
         if "unknown" in exposure.values():
             blockers.add("unknown_metadata_exposure")
         provenance = row["reference_provenance"]

@@ -97,10 +97,15 @@ calibration or qualification_evaluation.
 - exclusion_status is not_listed, excluded or unknown. It must agree with the
   hash-bound registry's game/match membership. Matching is by match irrespective of
   layout. Excluded evaluation matches block; matching excluded calibration material
-  may remain disclosed. Not listed does not prove absence of unregistered exposure.
+  may remain disclosed only for calibration, development, gallery_source or
+  smoke_test reasons. Any reserved_evaluation or retired_holdout entry blocks that
+  whole match from calibration across layouts and game IDs, even if another entry
+  calls it development. The registry supplies no release or reallocation authority.
+  Not listed does not prove absence of unregistered exposure.
 - historical_holdout_lineage is none, retired, protected or unresolved.
   Unresolved lineage and protected holdouts block. A retired holdout cannot return
-  to evaluation. A declaration cannot perform retirement or clear a protection.
+  to calibration or evaluation. A declaration cannot perform retirement, authorize
+  reallocation or clear a protection.
 - reference_provenance is independent_blind, proposal_assisted or missing.
   Independent-blind declarations with prior machine-answer exposure conflict.
   Proposal-assisted calibration remains disclosed and requires declared exposure;
@@ -157,6 +162,10 @@ prove CLI and file-boundary mechanics only.
    layout, recognition version and commitment-rule version per cycle. The two
    partitions must share neither game nor match. Existing development, calibration,
    gallery, smoke-test and retired-holdout exclusions stay outside evaluation.
+   Match exclusions apply across layouts; a different layout cannot clear a match's
+   reservation or prior exposure.
+   Reserved-evaluation and retired-holdout matches also stay outside calibration;
+   the runner rejects them before opening either partition's answer evidence.
 2. Freeze the calibration evidence and proposed numerical requirements. A separate
    evaluation custodian freezes the untouched evaluation evidence without showing
    its results to the person selecting thresholds. Its identity manifest commits

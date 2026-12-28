@@ -29,7 +29,7 @@ export interface DraftStep {
 }
 
 export interface RecommendationRequest {
-  team: "blue" | "red";
+  team: Team;
   blue_picks: string[];
   red_picks: string[];
   blue_bans: string[];

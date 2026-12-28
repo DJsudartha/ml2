@@ -268,7 +268,7 @@ def test_capture_preserves_layout_chronology_eligibility(monkeypatch, tmp_path, 
     frames = [(temporal_frame(baseline, float(i)), float(i)) for i in range(4)] + [
         (temporal_frame(complete, 4.0 + i * .4), 4.0 + i * .4) for i in range(20)
     ]
-    monkeypatch.setattr(command, "decoded_frames", lambda *args, **kwargs: iter(frames))
+    monkeypatch.setattr(command, "decoded_frames", lambda *args, **kwargs: (item for item in frames))
     output = tmp_path / "output"
     monkeypatch.setattr(sys, "argv", [
         "capture", "--manifest", str(manifest), "--profiles", str(profiles),

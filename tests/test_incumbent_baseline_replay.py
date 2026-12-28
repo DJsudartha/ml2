@@ -91,6 +91,7 @@ def isolated_runtime(tmp_path):
         "backend/scripts/replay_incumbent_baseline.py",
         "backend/scripts/export_backend_mvp.py",
         "backend/services/modeling/contextual_mvp.py",
+        "backend/services/modeling/mvp_constants.py",
         "backend/services/modeling/ban_constants.py",
         "backend/services/modeling/pick_constants.py",
         "backend/services/modeling/mvp_artifacts/contextual-v1.json",
@@ -126,7 +127,7 @@ def test_rejected_replay_reports_safe_failure_and_retains_api_incumbent(tmp_path
             '"score": sum(', '"score": 0.001 + sum(', 1,
         ), encoding="utf-8")
     else:
-        pin = root / "backend/scripts/export_backend_mvp.py"
+        pin = root / "backend/services/modeling/mvp_constants.py"
         pin.write_text(pin.read_text(encoding="utf-8").replace(
             "2db7d7456e1c66794e6c9fc2ab1c27bdbdb46d1ce0df3b89409f9ec0834b9657", "0" * 64,
         ), encoding="utf-8")

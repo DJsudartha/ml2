@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backend.services.common.file_utils import load_json, save_json  # noqa: E402
+from backend.services.data.liquipedia_vods import metadata_failure_code  # noqa: E402
 from backend.services.data.raw_games import load_raw_games_by_id  # noqa: E402
 from backend.services.data.vod_sources import (  # noqa: E402
     VideoRecord,
@@ -71,6 +72,7 @@ def main() -> int:
         source = sources.get(game.get("source_id"))
         raw = raw_games.get(game.get("game_id"))
         reasons = []
+        metadata_failure = None
         if source is None or raw is None:
             reasons.append("unknown_source_or_liquipedia_game")
         try:
@@ -78,15 +80,17 @@ def main() -> int:
                 fixture.get(game["video_id"])
                 if fixture is not None else _video_metadata(game["video_id"])
             )
-        except (subprocess.SubprocessError, json.JSONDecodeError):
+        except (subprocess.SubprocessError, json.JSONDecodeError) as exc:
             metadata = None
-        if not isinstance(metadata, dict):
+            metadata_failure = metadata_failure_code(exc)
+        if not isinstance(metadata, dict) or not metadata:
             reasons.append("video_metadata_unavailable")
             metadata = {}
-        if source and metadata.get("channel_id") != source["channel_id"]:
-            reasons.append("wrong_uploader")
-        if metadata.get("id") != game.get("video_id"):
-            reasons.append("wrong_video_id")
+        else:
+            if source and metadata.get("channel_id") != source["channel_id"]:
+                reasons.append("wrong_uploader")
+            if metadata.get("id") != game.get("video_id"):
+                reasons.append("wrong_video_id")
         candidate = None
         if source and raw and metadata:
             video = VideoRecord(
@@ -117,6 +121,7 @@ def main() -> int:
             "verified": bool(mode == "live" and not reasons),
             "rejection_reasons": sorted(set(reasons)),
             "candidate_details": candidate,
+            "metadata_failure": metadata_failure,
         }
 
     with ThreadPoolExecutor(max_workers=args.max_workers) as workers:

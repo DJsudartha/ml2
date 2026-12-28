@@ -29,6 +29,26 @@ def write_image(path: Path, image: np.ndarray) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def persist_movement_crops(event, crops, *, output_dir: Path, identity: str):
+    """Save only the first reciprocal event's two artwork crops, never a frame."""
+    slots = event.get("slots", [])
+    if (len(slots) != 2 or len(set(slots)) != 2 or set(crops) != set(slots)
+            or not re.fullmatch(r"[0-9a-f]{16}", identity)
+            or any(not re.fullmatch(r"(?:blue|red)_pick[1-5]", slot) for slot in slots)):
+        raise ValueError("Invalid movement diagnostic binding")
+    paths = [output_dir / "movement" / identity / f"{slot}.jpg" for slot in slots]
+    if any(path.exists() for path in paths):
+        raise FileExistsError("Movement diagnostic crops are immutable")
+    records = []
+    for slot, path in zip(slots, paths):
+        write_image(path, crops[slot])
+        records.append({
+            "slot": slot, "frame": str(path.resolve()),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        })
+    return records
+
+
 def review_contact_sheet(
     first_crops: dict[str, np.ndarray], suggestion: dict[str, Any]
 ) -> tuple[np.ndarray, list[dict[str, Any]]]:

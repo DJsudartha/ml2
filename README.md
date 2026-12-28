@@ -7,14 +7,14 @@ The repository currently contains:
 - a Vite + React frontend for the draft UI
 - a FastAPI backend for recommendation endpoints
 - modeling and data-processing scripts for training and refreshing draft data
-- a shared test suite focused on backend recommendation logic
+- a shared Python test suite covering recommendation and advisor behavior, the contextual serving scorer, and the pick-order, VOD and review pipelines
 - a v1 pick-order annotation pipeline for reviewed VOD-assisted draft labels
 
 ## Project Structure
 
 - `frontend/` - Vite + React application deployed to GitHub Pages
 - `backend/` - FastAPI app, modeling services, and data-processing scripts
-- `tests/` - repository-level Python tests for recommendation and advisor behavior
+- `tests/` - repository-level Python tests for recommendation, advisor, serving and pick-order data behavior
 - `.github/` - CI, Pages deployment, issue forms, and pull request automation
 
 ## Local Setup
@@ -35,7 +35,8 @@ npm run dev
 The Pages build uses the Vite base path `/ml2/`.
 The frontend defaults to the local API at `http://127.0.0.1:8000`. Set
 `VITE_API_BASE_URL` before starting or building the frontend only when an explicit
-alternative backend is available.
+alternative backend is available. The public Pages build (`npm run build:deploy`) is
+the exception: it requires a valid public HTTPS `VITE_API_BASE_URL`.
 
 ### Backend
 
@@ -52,6 +53,13 @@ The backend exposes draft recommendation routes under `/draft`, including:
 - `POST /draft/advise-bans`
 - `POST /draft/recommend-picks`
 - `POST /draft/advise-picks`
+
+The four `POST` routes above score candidates with the contextual MVP scorer and its
+committed serving artifact; they do not load or train an XGBoost model. The `GET`
+routes do no scoring: `GET /` and `GET /health` report status, and `GET /draft` lists
+the four `POST` paths. See
+[docs/backend-recommendation-mvp.md](docs/backend-recommendation-mvp.md). The
+XGBoost ranker and training modules remain in `backend/` for scripts and legacy callers.
 
 The [incumbent baseline replay](docs/backend-recommendation-mvp.md#incumbent-baseline-replay)
 verifies pinned inference without training or changing the active model.
@@ -411,24 +419,26 @@ Run these before opening a pull request:
 ```bash
 cd frontend
 npm run lint
-npx tsc -p tsconfig.app.json --noEmit
+npm run typecheck
+npm run test:deploy
 npm run test
 npm run build
 ```
 
 ```bash
 python -m pytest -q
-ruff check backend tests
+ruff check backend tests .github/scripts
 ```
 
 Run the same backend checks after changing data scripts, annotation validation, or modeling dataset builders.
 
 ## Deployment
 
-- Frontend deploys to GitHub Pages from `main` via `.github/workflows/deploy-to-pages.yml`
-- The backend currently runs locally and is not part of the Pages deployment workflow
+- Frontend deploys to GitHub Pages via `.github/workflows/deploy-to-pages.yml`, after a successful `CI` push run for the current `main` commit (or a manual dispatch from `main`). The build requires a public HTTPS `VITE_API_BASE_URL` repository variable.
+- The Pages workflow does not deploy the backend. CI builds and smoke-tests the Docker serving image, and `.github/workflows/deploy-backend-render.yml` is a manual workflow that stays inert unless `RENDER_DOCKER_DEPLOY_ENABLED` is `true`.
+- Which hosts are live is operational state, not repository state. See [docs/docker-cicd-runbook.md](docs/docker-cicd-runbook.md) and check the repository's Actions variables and runs.
 
 ## Notes for Collaborators
 
-- Start `backend.main:app` locally before using draft recommendations.
+- Start `backend.main:app` locally before using draft recommendations from a local frontend.
 - Override `VITE_API_BASE_URL` only when a replacement backend is intentionally available.

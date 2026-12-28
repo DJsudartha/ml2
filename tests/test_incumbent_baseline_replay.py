@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -9,6 +10,70 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("matching_inference", [True, False])
+def test_in_process_replay_restores_active_artifact_and_catalog_after_return_or_error(
+        tmp_path, monkeypatch, matching_inference):
+    from backend.scripts import replay_incumbent_baseline as replay_module
+    from backend.services.modeling import contextual_mvp as mvp
+
+    monkeypatch.delenv("ML2_SIMULATOR_HERO_POOL", raising=False)
+    monkeypatch.delenv("ML2_DISABLED_HEROES", raising=False)
+    monkeypatch.setattr(mvp, "SOURCE_SHA256", "synthetic-source")
+    monkeypatch.setattr(mvp, "ALLOWED_GAMES", ("synthetic-game",))
+
+    def write_synthetic_artifact(filename, hero):
+        artifact = {
+            "schema_version": 1, "version": "contextual-backend-mvp-v1",
+            "source_snapshot_sha256": "synthetic-source",
+            "training_game_ids": ["synthetic-game"],
+            "counts": {"games": 17, "matches": 16, "examples": 119, "positive_memberships": 170},
+            "simulator_heroes": [hero], "fit_status": "synthetic", "limitations": {},
+            "statistics": {"global": {hero: 1}, "batch": {}, "side": {}, "ally": {}, "enemy": {}},
+            "protocol": {"global_uniform_pseudocount": 1, "conditional_prior_memberships": 10,
+                         "weights": {"global": .2, "batch": .35, "side": .15, "ally": .15, "enemy": .15}},
+        }
+        artifact.update({key: "synthetic-provenance" for key in replay_module.SOURCE_FIELDS
+                         if key != "source_snapshot_sha256"})
+        path = tmp_path / filename
+        raw = json.dumps(artifact).encode("utf-8")
+        path.write_bytes(raw)
+        return path, hashlib.sha256(raw).hexdigest()
+
+    active_path, active_hash = write_synthetic_artifact("active.json", "Syn Active")
+    incumbent_path, incumbent_hash = write_synthetic_artifact("incumbent.json", "Syn Incumbent")
+    monkeypatch.setattr(mvp, "ARTIFACT", active_path)
+    monkeypatch.setattr(mvp, "ARTIFACT_SHA256", active_hash)
+    monkeypatch.setattr(replay_module, "INCUMBENT_ARTIFACT", incumbent_path)
+    monkeypatch.setattr(replay_module, "INCUMBENT_ARTIFACT_SHA256", incumbent_hash)
+    inputs = tmp_path / "synthetic-inputs.json"
+    raw_inputs = json.dumps({
+        "source_snapshot_sha256": "synthetic-source",
+        "cases": [{"request": {"strict_turn": False, "top_k": 1},
+                   "ranked": ["Syn Incumbent" if matching_inference else "Syn Wrong"],
+                   "scores": {"Syn Incumbent": {"score": 1.0}}}],
+    }).encode("utf-8")
+    inputs.write_bytes(raw_inputs)
+    monkeypatch.setattr(replay_module, "INPUTS_SHA256", hashlib.sha256(raw_inputs).hexdigest())
+    mvp.load_snapshot.cache_clear()
+    mvp.hero_pool.cache_clear()
+    try:
+        assert mvp.hero_pool() == ("Syn Active",)
+        if matching_inference:
+            result = replay_module.replay(inputs)
+            assert result["status"] == "passed"
+            assert result["artifact_sha256"] == incumbent_hash
+        else:
+            with pytest.raises(RuntimeError, match="Pinned inference result mismatch"):
+                replay_module.replay(inputs)
+        assert mvp.ARTIFACT == active_path
+        assert mvp.ARTIFACT_SHA256 == active_hash
+        assert mvp.hero_pool() == ("Syn Active",)
+        assert mvp.load_snapshot()["simulator_heroes"] == ["Syn Active"]
+    finally:
+        mvp.load_snapshot.cache_clear()
+        mvp.hero_pool.cache_clear()
 
 
 def test_public_replay_verifies_the_pinned_incumbent(tmp_path):

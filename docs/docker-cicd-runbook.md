@@ -120,6 +120,11 @@ deploy status and run the live smoke separately.
 
 ## Remaining release gate
 
+The Dori catalog release also requires the
+[`#150 publication gate and rollback order`](dori-release-plan.md): hold Pages
+before merging unless the exact reviewed backend revision is already deployed
+and validated. The existing manual backend workflow cannot deploy a PR branch.
+
 No Docker switch or automatic backend release is enabled by this branch.
 Approval requires a passing Docker CI job with measured image/memory values,
 then a controlled Render cutover and live smoke. The contextual scorer is an

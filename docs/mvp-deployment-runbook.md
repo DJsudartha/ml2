@@ -6,6 +6,11 @@ pre-deployment preparation and its host-status statements are historical.
 
 Status: configuration preparation only. No deployment or merge is authorized by this runbook.
 
+For the Dori catalog release, follow the proposed
+[`#150 publication gate and rollback order`](dori-release-plan.md). The checked-in
+Render workflow is main-only; hold Pages publication until the approved backend
+revision passes Dori-specific readiness checks.
+
 ## Established configuration and remaining setting
 
 The checked-in `.github/workflows/deploy-to-pages.yml` publishes `frontend/dist` to GitHub Pages on a push to `main` or a manual dispatch. Vite uses `/ml2/`; the frontend has one page and no client-side URL routes requiring a Pages 404 rewrite. The intended frontend origin is `https://djsudartha.github.io` (application URL `https://djsudartha.github.io/ml2/`), already explicitly allowed by `backend/main.py` CORS. An origin never includes `/ml2/`.
@@ -30,7 +35,7 @@ Start command:
 python -m uvicorn backend.main:app --host 0.0.0.0 --port "$PORT"
 ```
 
-Health check path: `/health`. Configure the host's Python runtime to a supported Python 3.12 release. Environment: `LOCAL_DRAFT_ADVISOR_BACKEND=tfidf` (also the application default). No Liquipedia, YouTube, LLM or training credentials are required for serving. Leave `ML2_SIMULATOR_HERO_POOL` unset to use the packaged 133-hero catalog; an override must be an existing runtime JSON file. Optionally set `ML2_DISABLED_HEROES` to comma-separated exact hero names. Restart after configuration changes. Ensure no old advisor override selects sentence-transformer embeddings.
+Health check path: `/health`. Configure the host's Python runtime to a supported Python 3.12 release. Environment: `LOCAL_DRAFT_ADVISOR_BACKEND=tfidf` (also the application default). No Liquipedia, YouTube, LLM or training credentials are required for serving. Leave `ML2_SIMULATOR_HERO_POOL` unset to use the packaged 134-hero catalog, including Dori; an override must be an existing runtime JSON file. Optionally set `ML2_DISABLED_HEROES` to comma-separated exact hero names. Restart after configuration changes. Ensure no old advisor override selects sentence-transformer embeddings.
 
 `backend/requirements.txt`, rather than the stale root `requirements.txt`, is the dependency source. It includes FastAPI, Uvicorn, Pydantic, HTTPX and the scientific dependencies currently imported by advisor/legacy compatibility modules. Do not remove them based solely on the contextual scorer's standard-library implementation. The requirements also include optional embedding packages; this preparation does not change that dependency graph.
 

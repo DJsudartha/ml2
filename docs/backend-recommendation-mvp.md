@@ -34,6 +34,8 @@ The same payload works with `/draft/advise-picks`; its response keeps the existi
 
 The active artifact derives from the same pinned development source and unchanged payload and dataset identities. Its exported artifact SHA-256 is `5467be69b1fb20ccd7a9859b3987c56580914a15b6e1c1b6e6263adbf8a53dac`; only its simulator catalog and full frontend-source digest differ from the incumbent artifact. The conversion utility rejects source bytes unless the complete snapshot hash and static development record allowlist pass before JSON payload decoding. Runtime reads only the active compact artifact, checks its exact hash before decoding, and caches it once per process.
 
+`simulator_source_sha256` hashes the raw bytes of `frontend/src/features/draft-simulator/data/heroes.ts`, including checkout line endings. Both retained exports recorded CRLF source bytes; an otherwise identical LF checkout produces a different source digest. This declaration does not require a runtime checkout to share those line endings. Reproduction must record the source bytes and line-ending policy; do not regenerate or re-pin an artifact merely to match a local checkout. The artifact files themselves have `-text` Git attributes and are checked without line-ending normalization.
+
 The contextual scorer preserves the frozen weights: global 0.20, batch 0.35, side 0.15, ally 0.15, enemy 0.15, conditional smoothing strength 10, and global pseudocount 1. Seven synthetic golden cases compare all components and top-five rankings with the original scorer. Bans only filter pick candidates; they do not change contextual score statistics. Ban recommendation scores are observed team/phase frequencies, without counter-pick or predicted-win claims.
 
 Pick batches are `B1 -> {R1,R2} -> {B2,B3} -> R3 -> R4 -> {B4,B5} -> R5`. A partial double pick retains the context before that batch and only filters its first interactive member. R3 accepts only three known bans per team; R4 and subsequent batches require all five per team under `strict_turn=true`. Invalid prefixes, duplicates, pick/ban overlaps, unknown heroes, and wrong strict turns return HTTP 422. `strict_turn=false` retains requested-side preview overrides and allows missing ban information with `ban_knowledge=unknown_or_incomplete`; supplied future-phase bans are still rejected at early pick states.
@@ -66,8 +68,10 @@ changes serving configuration or the active process.
 The replay uses the existing `tests/mvp_golden.json`. Its SHA-256 after CRLF-to-LF normalization
 is `81b22622e661f5ae89117b05e1134af7ecedb614e84644e3373027e8f0df2ce5`; other input changes
 are rejected before decoding. `--inputs` permits an identical copy. Artifact bytes are
-checked exactly against the existing serving pin; no line-ending normalization applies to
-the artifact. Run without simulator-pool or disabled-hero overrides so the replay remains
+checked exactly against the retained `contextual-v1.json` incumbent pin,
+`59be2a4013f89d284daa1e637d2ce5a8874cc6e7efb320409d796421199a898e`; no line-ending
+normalization applies to the artifact. This replay does not verify the active
+`contextual-v1-dori.json` serving artifact or its serving pin. Run without simulator-pool or disabled-hero overrides so the replay remains
 pinned. No network, source snapshot, training record, review label or media access is needed.
 
 The JSON report answers which incumbent bytes were checked, whether the synthetic inference

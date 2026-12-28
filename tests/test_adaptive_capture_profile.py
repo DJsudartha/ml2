@@ -886,6 +886,17 @@ def test_frame_awaiting_layout_validation_leaves_tracking_and_layout_state_untou
     assert tracker.layout_state["accepted"] is True
 
 
+def test_capture_preflight_validates_the_adaptive_layout_before_counting_anchors():
+    from backend.services.data.complete_draft_preflight import profile_compatibility
+
+    tracker, baseline, _ = adaptive_tracker("completion")
+    frames = [(temporal_frame(baseline, t), t) for t in (0., 5., 10., 15., 20., 25.)]
+    blank = [(np.full_like(baseline, 35), t) for t in (0., 5., 10., 15., 20., 25.)]
+
+    assert profile_compatibility(frames, tracker)["compatible"] is True
+    assert profile_compatibility(blank, adaptive_tracker("completion")[0])["compatible"] is False
+
+
 def test_failed_layout_validation_still_interrupts_tracking():
     tracker, blank = warmed_adaptive_tracker()
 

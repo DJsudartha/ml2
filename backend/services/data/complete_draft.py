@@ -135,7 +135,8 @@ def resolve_slot_mapping(layout, *, allow_legacy_empty=False):
     mapping = {}
     for team, group in groups.items():
         if team in stacks:
-            # Keep the screen-slot names saved with the stack (calibration enforces their order).
+            # shortcut: saved names are trusted as ordered (calibration enforces it; hand-written
+            # layouts are not checked), upgrade if stacks are ever registered without calibration.
             mapping.update({slot: slot for _, _, slot in group})
         else:
             ordered = group if team == "blue" else group[::-1]

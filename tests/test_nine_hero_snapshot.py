@@ -19,6 +19,8 @@ from backend.services.data.nine_hero_snapshot import (
     bind_reviewed_crop_geometry,
     observation_from_tracker,
     reconstruct_seven_batches,
+    select_snapshot_candidate,
+    stable_snapshot_candidates,
 )
 
 
@@ -1210,3 +1212,71 @@ def test_snapshot_cli_reports_footage_exhaustion_without_claiming_draft_end(tmp_
     report = json.loads((tmp_path / "out" / "snapshot-report.json").read_text("utf-8"))
     assert report["search"]["stop_reason"] == "authorized_footage_exhausted"
     assert report["search"]["verified_draft_end"] is False
+
+
+# --- #133: adaptive 8 fps stability and per-window backward coverage -------------------
+
+# observation() lock events must follow the fixture's 5.0 s lock time, so synthetic
+# time starts at 10.0; the offsets below are the 8 fps cadence (0.125 s apart).
+EIGHT_FPS = [10.0 + index / 8 for index in range(9)]
+
+
+def _layout_profiles():
+    return {"test-layout": {"profile_id": "test-layout", "slot_mapping": MAPPING,
+                            "slot_bounds": BOUNDS}}
+
+
+@pytest.mark.parametrize(
+    ("span", "first_candidate"),
+    [(0.125, 10.125), (0.4, 10.5), (0.5, 10.5), (0.6, 10.625)],
+)
+def test_stability_span_accumulates_across_adjacent_8_fps_observations(span, first_candidate):
+    rows = [observation(timestamp) for timestamp in EIGHT_FPS]
+
+    candidates, metrics = stable_snapshot_candidates(
+        rows, _layout_profiles(), minimum_stability_span_sec=span
+    )
+
+    assert candidates[0]["timestamp_sec"] == first_candidate
+    assert metrics["candidate_count"] == len(candidates)
+    selected, _ = select_snapshot_candidate(
+        rows, _layout_profiles(), minimum_stability_span_sec=span
+    )
+    assert selected["timestamp_sec"] == first_candidate
+
+
+def test_stability_requires_the_full_span_before_any_8_fps_candidate():
+    rows = [observation(timestamp) for timestamp in EIGHT_FPS[:4]]  # 0.375s < 0.4s
+
+    candidates, metrics = stable_snapshot_candidates(rows, _layout_profiles())
+
+    assert candidates == []
+    assert metrics["rejection_counts"]["insufficient_distinct_temporal_evidence"] == 1
+
+
+def test_stability_run_restarts_when_slot_evidence_changes():
+    rows = [observation(timestamp) for timestamp in EIGHT_FPS]
+    for row in rows[4:]:  # 10.5 onward is a new run; 10.0-10.375 never reached 0.4s
+        row["slot_signatures"] = {**row["slot_signatures"], "blue_pick1": "changed"}
+
+    candidates, _ = stable_snapshot_candidates(rows, _layout_profiles())
+
+    assert candidates[0]["timestamp_sec"] == 11.0
+
+
+def test_stability_run_restarts_after_an_ineligible_observation():
+    rows = [observation(timestamp) for timestamp in EIGHT_FPS]
+    rows[2]["obstructed_slots"] = ["blue_pick1"]  # 10.25 breaks the run; it restarts at 10.375
+
+    candidates, _ = stable_snapshot_candidates(rows, _layout_profiles())
+
+    assert candidates[0]["timestamp_sec"] == 10.875
+
+
+def test_repeated_timestamp_does_not_extend_the_8_fps_stable_span():
+    rows = [observation(timestamp) for timestamp in (10.0, 10.125, 10.25, 10.25, 10.375)]
+
+    candidates, metrics = stable_snapshot_candidates(rows, _layout_profiles())
+
+    assert candidates == []
+    assert metrics["rejection_counts"]["duplicate_or_nonmonotonic_timestamp"] == 1

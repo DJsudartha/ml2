@@ -359,10 +359,13 @@ def stable_snapshot_candidates(
                 for event in observation["lock_events"]
             )),
         )
+        run_start = timestamp
         if previous is not None:
-            previous_timestamp, previous_signature = previous
+            previous_timestamp, previous_signature, previous_run_start = previous
             if timestamp > previous_timestamp and signature == previous_signature:
-                if timestamp - previous_timestamp >= minimum_stability_span_sec:
+                # Span is measured from the start of the identical run, not the prior frame.
+                run_start = previous_run_start
+                if timestamp - run_start >= minimum_stability_span_sec:
                     candidates.append({
                         **observation,
                         "commitment_verified": True,
@@ -375,7 +378,7 @@ def stable_snapshot_candidates(
                     rejection_counts.get("duplicate_or_nonmonotonic_timestamp", 0) + 1
                 )
                 continue
-        previous = (timestamp, signature)
+        previous = (timestamp, signature, run_start)
     if not candidates:
         rejection_counts["insufficient_distinct_temporal_evidence"] = (
             rejection_counts.get("insufficient_distinct_temporal_evidence", 0) + 1

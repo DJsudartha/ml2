@@ -34,7 +34,7 @@
 
 - Treat `backend/main.py` as the active backend app entrypoint.
 - Treat `backend/api/draft.py` and `backend/services/modeling/advisor_pipeline.py` as the active API flow.
-- The four `POST /draft/*` routes score candidates in `backend/services/modeling/contextual_mvp.py`, which reads the committed artifact `backend/services/modeling/mvp_artifacts/contextual-v1.json`. See `docs/backend-recommendation-mvp.md`.
+- The four `POST /draft/*` routes score candidates in `backend/services/modeling/contextual_mvp.py`, which reads the committed artifact `backend/services/modeling/mvp_artifacts/contextual-v1-dori.json`. The original `contextual-v1.json` remains pinned for the incumbent replay. See `docs/backend-recommendation-mvp.md`.
 - `ban_recommender.py` and `pick_recommender.py` (XGBoost rankers) are not on the route path. `advisor_pipeline.py` loads `simulate_ban_sequence` from the ban module lazily (inside `simulate_bans`, or on attribute access), so serving never imports xgboost or the feature stack. Treat the rest as retained code for scripts and direct callers.
 - `backend/models/draft_model.py` is legacy and does not match the current documented app flow. Do not treat it as the primary source of truth unless the task explicitly targets legacy code.
 
@@ -67,7 +67,7 @@
 - High-risk regressions include turn and pick-batch resolution, strict-turn validation (invalid states return HTTP 422 through the `ValueError` handler in `backend/main.py`), unavailable-hero filtering, recommendation payload shape, and advisor text format. Order-profile selection applies only to the retained XGBoost pick recommender.
 - For the served path, inspect `tests/test_contextual_mvp.py`, `tests/test_draft_api.py`, `tests/mvp_golden.json`, `tests/test_pick_advisor.py` and `tests/test_ban_advisor.py` first. `tests/test_pick_recommender.py` and `tests/test_ban_recommender.py` cover the retained XGBoost modules directly.
 - The advisor layer currently expects a local semantic flow. Do not assume a hosted LLM is involved.
-- Do not retrain models or regenerate committed artifacts unless the task explicitly calls for it. The serving artifact's SHA-256 is checked at load; do not edit `contextual-v1.json` by hand.
+- Do not retrain models or regenerate committed artifacts unless the task explicitly calls for it. The active serving artifact's SHA-256 is checked at load; do not edit committed serving artifacts by hand.
 
 ## Data And Script Guidance
 

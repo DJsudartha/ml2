@@ -73,7 +73,7 @@ describe("names-only projection", () => {
 
     expect(readCommittedSimulatorHeroes(readFile)).toEqual(expected);
     expect(readFile).toHaveBeenCalledTimes(1);
-    expect(readFile).toHaveBeenCalledWith(expect.stringMatching(/backend.*contextual-v1\.json$/), "utf8");
+    expect(readFile).toHaveBeenCalledWith(expect.stringMatching(/backend.*contextual-v1-dori\.json$/), "utf8");
   });
 
   it.each([

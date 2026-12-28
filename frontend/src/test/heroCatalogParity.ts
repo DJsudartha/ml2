@@ -94,7 +94,7 @@ export function readCommittedSimulatorHeroes(
   readFile: (path: string, encoding: "utf8") => string = readFileSync,
 ): string[] {
   const artifact = resolve(dirname(fileURLToPath(import.meta.url)),
-    "../../../backend/services/modeling/mvp_artifacts/contextual-v1.json");
+    "../../../backend/services/modeling/mvp_artifacts/contextual-v1-dori.json");
   return extractSimulatorHeroes(readFile(artifact, "utf8"));
 }
 

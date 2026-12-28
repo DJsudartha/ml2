@@ -65,7 +65,7 @@ def test_existing_api_preserves_incumbent_identity_scores_and_canonical_turns():
         body = response.json()
         assert body["base_model_name"] == "contextual-backend-mvp-v1"
         assert body["source_provenance"] == {
-            "artifact_sha256": "59be2a4013f89d284daa1e637d2ce5a8874cc6e7efb320409d796421199a898e",
+            "artifact_sha256": "5467be69b1fb20ccd7a9859b3987c56580914a15b6e1c1b6e6263adbf8a53dac",
             "source_snapshot_sha256": "2db7d7456e1c66794e6c9fc2ab1c27bdbdb46d1ce0df3b89409f9ec0834b9657",
             "counts": {"games": 17, "matches": 16, "examples": 119, "positive_memberships": 170},
         }

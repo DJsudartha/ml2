@@ -43,7 +43,7 @@ docker rm --force ml2-local
 
 The image uses Python 3.12, a non-root user and a single Uvicorn process. It
 contains the FastAPI import closure and
-`backend/services/modeling/mvp_artifacts/contextual-v1.json`. Its build-time
+`backend/services/modeling/mvp_artifacts/contextual-v1-dori.json`. Its build-time
 preflight loads the 17-game serving snapshot and runs pick and ban advice.
 `.dockerignore` allows only serving code, the requirements file and that
 artifact; no raw datasets, reviews, holdouts, frontend bundle or local secrets

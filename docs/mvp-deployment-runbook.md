@@ -34,7 +34,7 @@ Health check path: `/health`. Configure the host's Python runtime to a supported
 
 `backend/requirements.txt`, rather than the stale root `requirements.txt`, is the dependency source. It includes FastAPI, Uvicorn, Pydantic, HTTPX and the scientific dependencies currently imported by advisor/legacy compatibility modules. Do not remove them based solely on the contextual scorer's standard-library implementation. The requirements also include optional embedding packages; this preparation does not change that dependency graph.
 
-The source checkout must include `backend/scripts/export_backend_mvp.py`, `backend/services/modeling/contextual_mvp.py` and the committed `backend/services/modeling/mvp_artifacts/contextual-v1.json` (28,189 bytes). Its SHA-256 must remain `59be2a4013f89d284daa1e637d2ce5a8874cc6e7efb320409d796421199a898e`. Runtime validates and caches it once per process. No source datasets, protected labels or model refitting are needed. `/health` is a liveness check; the build preflight and real recommendation request below check serving readiness.
+The source checkout must include `backend/scripts/export_backend_mvp.py`, `backend/services/modeling/contextual_mvp.py` and the active committed `backend/services/modeling/mvp_artifacts/contextual-v1-dori.json` (28,201 bytes). Its SHA-256 is `5467be69b1fb20ccd7a9859b3987c56580914a15b6e1c1b6e6263adbf8a53dac`. Runtime validates and caches it once per process. The original `contextual-v1.json` remains unchanged for the incumbent replay. No source datasets, protected labels or model refitting are needed. `/health` is a liveness check; the build preflight and real recommendation request below check serving readiness.
 
 ## Local release checks
 

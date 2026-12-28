@@ -14,6 +14,8 @@ from backend.services.modeling import contextual_mvp as mvp
 
 INPUTS = Path(__file__).resolve().parents[2] / "tests" / "mvp_golden.json"
 INPUTS_SHA256 = "81b22622e661f5ae89117b05e1134af7ecedb614e84644e3373027e8f0df2ce5"
+INCUMBENT_ARTIFACT = Path(mvp.__file__).with_name("mvp_artifacts") / "contextual-v1.json"
+INCUMBENT_ARTIFACT_SHA256 = "59be2a4013f89d284daa1e637d2ce5a8874cc6e7efb320409d796421199a898e"
 SOURCE_FIELDS = (
     "source_snapshot_sha256", "source_payload_sha256", "source_dataset_sha256",
     "source_scoring_version", "source_code_sha256", "simulator_source_sha256",
@@ -34,7 +36,7 @@ FAILURES = {
 }
 
 
-def replay(inputs: Path):
+def _replay_with_selected_artifact(inputs: Path):
     if os.getenv("ML2_SIMULATOR_HERO_POOL") or os.getenv("ML2_DISABLED_HEROES"):
         raise RuntimeError("Replay requires the default pinned simulator configuration")
     raw = inputs.read_bytes().replace(b"\r\n", b"\n")
@@ -65,6 +67,23 @@ def replay(inputs: Path):
         "source_bytes_checked": False, "case_count": len(results), "results": results,
         "quality_evaluation": "not_performed", "activation": "not_attempted",
     }
+
+
+def replay(inputs: Path):
+    """Replay against the retained incumbent, independent of the active scorer artifact."""
+    active_artifact = mvp.ARTIFACT
+    active_hash = mvp.ARTIFACT_SHA256
+    mvp.load_snapshot.cache_clear()
+    mvp.hero_pool.cache_clear()
+    try:
+        mvp.ARTIFACT = INCUMBENT_ARTIFACT
+        mvp.ARTIFACT_SHA256 = INCUMBENT_ARTIFACT_SHA256
+        return _replay_with_selected_artifact(inputs)
+    finally:
+        mvp.load_snapshot.cache_clear()
+        mvp.hero_pool.cache_clear()
+        mvp.ARTIFACT = active_artifact
+        mvp.ARTIFACT_SHA256 = active_hash
 
 
 def main():

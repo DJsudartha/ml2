@@ -1280,3 +1280,210 @@ def test_repeated_timestamp_does_not_extend_the_8_fps_stable_span():
 
     assert candidates == []
     assert metrics["rejection_counts"]["duplicate_or_nonmonotonic_timestamp"] == 1
+
+
+def _scan_with_backward_replay(
+    tmp_path, monkeypatch, *, late_fps=8.0, eligible_backward=False,
+    truncate_backward_window=None,
+):
+    """Synthetic scan: 7 visible slots at 0.5s, verified R5 lock at 3.0s, 1s windows.
+
+    The forward pass never sees a nine-hero frame (the marker pixel is only set when the
+    decoder replays an earlier range). With eligible_backward, a clear nine-hero state is
+    visible to the backward replay from 1.4s to 2.4s, which lies in its second window.
+    """
+    baseline_path = tmp_path / "baseline.png"
+    write_frame(baseline_path)
+    profiles_path = tmp_path / "profiles.json"
+    profiles_path.write_text(json.dumps({
+        "test-layout": {"placeholder_frame": str(baseline_path)},
+    }), encoding="utf-8")
+    inputs = {}
+    for name in ("authorized-manifest", "roster-index", "rights"):
+        inputs[name] = tmp_path / f"{name}.json"
+        inputs[name].write_text("{}", encoding="utf-8")
+    entry = {
+        "game_id": "synthetic-authorized-game",
+        "video_id": "synthetic-video",
+        "vod_url": "https://example.test/synthetic-video",
+        "source_id": "synthetic-source",
+        "source_payload_sha256": "synthetic-hash",
+        "layout_id": "test-layout",
+    }
+    monkeypatch.setattr(snapshot_cli, "MAX_SCAN_SECONDS", 1.0)
+    monkeypatch.setattr(snapshot_cli, "LATE_DRAFT_FPS", late_fps)
+    monkeypatch.setattr(snapshot_cli, "_manifest_entry", lambda *_args: entry)
+    monkeypatch.setattr(snapshot_cli, "_validate_manifest_vod_url", lambda *_args: {})
+    monkeypatch.setattr(snapshot_cli, "_roster_record", lambda *_args: {})
+    monkeypatch.setattr(
+        snapshot_cli,
+        "load_vod_sources",
+        lambda *_args: {"sources": [{"source_id": "synthetic-source",
+                                      "channel_id": "synthetic-channel"}]},
+    )
+    monkeypatch.setattr(snapshot_cli, "require_media_rights", lambda *_args: {})
+    monkeypatch.setattr(snapshot_cli, "video_info", lambda *_args, **_kwargs: {
+        "id": "synthetic-video", "channel_id": "synthetic-channel",
+        "duration": 5.0, "fps": 30.0,
+    })
+    monkeypatch.setattr(snapshot_cli, "verify_game_video", lambda *_args: {})
+    monkeypatch.setattr(snapshot_cli, "bind_reviewed_crop_geometry", lambda *_args: {})
+    monkeypatch.setattr(snapshot_cli, "profile_with_asset_root", lambda profile, _root: profile)
+    monkeypatch.setattr(
+        snapshot_cli,
+        "capture_tracker",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            observe=lambda *_observe_args: None,
+            anchor_frames=0,
+            maximum_filled=0,
+            swap_seen=False,
+        ),
+    )
+    monkeypatch.setattr(snapshot_cli.shutil, "which", lambda _name: "synthetic-ffmpeg")
+    monkeypatch.setattr(
+        snapshot_cli,
+        "_decode_command",
+        lambda _info, start, duration, *, sample_fps: [sample_fps, start, duration],
+    )
+    monkeypatch.setattr(snapshot_cli, "_load_recognition_context", lambda _args: {
+        "final_rosters": None, "roster_source": None, "gallery_release": None,
+        "engine": SimpleNamespace(stats={}),
+        "recognition_contract": {"engine_id": "synthetic"}, "blocker": None,
+    })
+    monkeypatch.setattr(snapshot_cli, "_score_candidate_frame", lambda *_args: ({
+        "accepted": True,
+        "reason": None,
+        "slot_content_status": "synthetic_verified_unobstructed",
+        "recognized_identities": {slot: f"Syn {slot}" for slot in LOCKED},
+        "r5": {"status": "synthetic"},
+        "batches": [],
+    }, 0.0, 0.0))
+
+    state = {"high_water": 0.0, "backward_windows": 0}
+
+    def synthetic_frames(command, *, fps, start_sec, use_timestamps):
+        sample_fps, start, duration = command
+        backward = start < state["high_water"] - 1e-9
+        state["high_water"] = max(state["high_water"], start)
+        stop = start + duration
+        if backward:
+            if state["backward_windows"] == truncate_backward_window:
+                stop = start + 0.25  # decoder ends well before this window's own end
+            state["backward_windows"] += 1
+        index = 0
+        while start + index / sample_fps < stop:
+            frame = np.zeros((80, 220, 3), dtype=np.uint8)
+            frame[0, 0, 0] = 255 if backward else 0
+            yield frame, start + index / sample_fps
+            index += 1
+
+    monkeypatch.setattr(snapshot_cli, "decoded_frames", synthetic_frames)
+
+    def synthetic_observation(_tracker, frame, timestamp, *, profile_id):
+        if frame[0, 0, 0] == 255 and eligible_backward and 1.4 <= timestamp <= 2.4:
+            row = observation(timestamp)
+            row["lock_events"] = [
+                {**event, "timestamp_sec": 1.0, "stable_through_sec": timestamp}
+                for event in row["lock_events"]
+            ]
+            return row, {"profile_id": profile_id, "slot_mapping": MAPPING,
+                         "slot_bounds": BOUNDS}
+        return ({
+            "timestamp_sec": timestamp,
+            "profile_id": profile_id,
+            "geometry_validated": False,
+            "locked_slots": [],
+            "visible_hero_slots": LOCKED[:7] if timestamp >= 0.5 else [],
+            "obstructed_slots": None,
+            "r5_locked": True if timestamp >= 3.0 - 1e-9 else None,
+            "pre_swap_confirmed": False,
+        }, {})
+
+    monkeypatch.setattr(snapshot_cli, "observation_from_tracker", synthetic_observation)
+    args = SimpleNamespace(
+        duration_sec=1.0,
+        start_sec=0.0,
+        recognition_cooldown_sec=1.5,
+        manifest=inputs["authorized-manifest"],
+        game_id=entry["game_id"],
+        roster_vod_index=inputs["roster-index"],
+        source_registry=tmp_path / "source-registry.json",
+        media_rights_file=inputs["rights"],
+        profiles=profiles_path,
+        profile_validation_report=tmp_path / "profile-review.json",
+        profile_derivation_report=tmp_path / "derivation.json",
+        profile_assets_root=None,
+        manual_layout_id=None,
+        final_roster_json=None,
+        hero_vision_model_dir=None,
+        gallery_manifest=None,
+        gallery_dir=None,
+        hero_icon_dir=None,
+        output_dir=tmp_path / "scan-output",
+    )
+
+    result = snapshot_cli.run_authorized_vod_scan(args)
+
+    report = json.loads((args.output_dir / "nine-hero-snapshot-report.json").read_text("utf-8"))
+    backward = [
+        window for window in report["search"]["evaluated_windows"]
+        if window["search_pass"] == "backward_r5_interval"
+    ]
+    return result, report, backward
+
+
+@pytest.mark.parametrize("late_fps", [2.0, 8.0])
+def test_backward_scan_reaches_a_valid_candidate_in_a_later_window(
+    tmp_path, monkeypatch, late_fps
+):
+    result, report, backward = _scan_with_backward_replay(
+        tmp_path, monkeypatch, late_fps=late_fps, eligible_backward=True
+    )
+
+    assert result == 0
+    assert report["search"]["draft_end_detected_at_sec"] == 3.0
+    assert [(w["start_sec"], w["end_sec"], w["window_end_reason"]) for w in backward] == [
+        (0.5, 1.5, "pre_r5_interval_exhausted"),
+        (1.5, 2.5, "accepted_snapshot"),
+    ]
+    assert backward[0]["coverage_complete"] is True
+    assert 1.5 <= report["candidate"]["timestamp_sec"] <= 2.5
+    assert report["search"]["stop_reason"] == "accepted_snapshot"
+
+
+@pytest.mark.parametrize("late_fps", [2.0, 8.0])
+def test_backward_scan_completes_every_window_when_no_candidate_exists(
+    tmp_path, monkeypatch, late_fps
+):
+    result, report, backward = _scan_with_backward_replay(
+        tmp_path, monkeypatch, late_fps=late_fps
+    )
+
+    assert result == 1
+    assert [(w["start_sec"], w["end_sec"]) for w in backward] == [
+        (0.5, 1.5), (1.5, 2.5), (2.5, 3.0),
+    ]
+    assert all(
+        w["coverage_complete"] is True and w["window_end_reason"] == "pre_r5_interval_exhausted"
+        for w in backward
+    )
+    assert report["search"]["backward_search"]["completed"] is True
+    assert report["search"]["stop_reason"] == "verified_draft_end_after_backward_search"
+
+
+@pytest.mark.parametrize("truncated_window", [0, 1, 2])
+def test_backward_scan_still_rejects_a_truly_truncated_window(
+    tmp_path, monkeypatch, truncated_window
+):
+    result, report, backward = _scan_with_backward_replay(
+        tmp_path, monkeypatch, truncate_backward_window=truncated_window
+    )
+
+    assert result == 1
+    assert len(backward) == truncated_window + 1
+    assert all(w["coverage_complete"] is True for w in backward[:-1])
+    assert backward[-1]["coverage_complete"] is False
+    assert backward[-1]["window_end_reason"] == "acquisition_error"
+    assert report["search"]["acquisition_error"]["type"] == "RuntimeError"
+    assert report["search"]["backward_search"]["completed"] is False
+    assert report["search"]["stop_reason"] == "acquisition_error"

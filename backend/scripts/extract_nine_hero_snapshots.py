@@ -834,7 +834,7 @@ def _run_authorized_vod_scan(args, scan_frames_dir: Path) -> int:
                         )
                     interval_coverage_complete = search_window_coverage_complete(
                         interval_start,
-                        first_r5_lock_sec,
+                        interval_end,
                         interval_first,
                         interval_last,
                         LATE_DRAFT_FPS,

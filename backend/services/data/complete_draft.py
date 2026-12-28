@@ -20,6 +20,7 @@ import time
 import cv2
 import numpy as np
 
+from backend.services.data.adaptive_pick_panels import AWAITING_LAYOUT_VALIDATION
 from backend.services.data.vod_layouts import (
     crop_slots,
     _anchor_score,
@@ -78,8 +79,9 @@ def resolve_slot_mapping(layout, *, allow_legacy_empty=False):
 
     The owner-confirmed tournament default assigns the five leftmost rectangles
     to Blue from left to right and the five rightmost rectangles to Red from
-    right to left. A registered layout may override that convention with a
-    complete physical-key to logical-key ``slot_mapping``.
+    right to left. A vertical stack has no such order, so it keeps the screen-slot
+    names it was saved with. A registered layout may override either convention
+    with a complete physical-key to logical-key ``slot_mapping``.
     """
     logical_slots = {
         f"{team}_pick{index}"
@@ -117,16 +119,33 @@ def resolve_slot_mapping(layout, *, allow_legacy_empty=False):
                        or not math.isfinite(value) for value in rectangle)
                 or rectangle[2] <= 0 or rectangle[3] <= 0):
             raise ValueError("Physical pick slot rectangles must contain finite x, y, width, and height")
-        centers.append((rectangle[0] + rectangle[2] / 2, slot))
+        centers.append((rectangle[0] + rectangle[2] / 2, rectangle[1] + rectangle[3] / 2, slot))
     centers.sort()
-    if any(right[0] - left[0] <= 1e-9 for left, right in zip(centers, centers[1:])):
+    groups = {"blue": centers[:5], "red": centers[5:]}
+    # A vertical stack is wider in y than in x; it has no left-to-right reading order.
+    stacks = {
+        team for team, group in groups.items()
+        if max(c[0] for c in group) - min(c[0] for c in group)
+        < max(c[1] for c in group) - min(c[1] for c in group)
+    }
+    rows = [c for team, group in groups.items() if team not in stacks for c in group]
+    if any(right[0] - left[0] <= 1e-9 for left, right in zip(rows, rows[1:])):
         raise ValueError("Default slot mapping requires distinct horizontal slot centers")
 
     mapping = {}
-    for index, (_, physical) in enumerate(centers[:5], start=1):
-        mapping[physical] = f"blue_pick{index}"
-    for index, (_, physical) in enumerate(reversed(centers[5:]), start=1):
-        mapping[physical] = f"red_pick{index}"
+    for team, group in groups.items():
+        if team in stacks:
+            # Keep the screen-slot names saved with the stack (calibration enforces their order).
+            mapping.update({slot: slot for _, _, slot in group})
+        else:
+            ordered = group if team == "blue" else group[::-1]
+            mapping.update({slot: f"{team}_pick{index}"
+                            for index, (_, _, slot) in enumerate(ordered, start=1)})
+    if set(mapping.values()) != logical_slots:
+        raise ValueError(
+            "Vertical slot stack names conflict with the left/right team convention; "
+            "set slot_mapping explicitly"
+        )
     return mapping
 
 
@@ -233,6 +252,10 @@ class CompletionTracker:
             return True
         analysis = analysis_image(frame)
         result = self._layout_controller.observe(analysis, time_sec)
+        if result.get("reason") == AWAITING_LAYOUT_VALIDATION:
+            # Unsampled frame: not certified, but no evidence the layout failed. Skip it
+            # without resetting temporal tracking or overwriting the last judged state.
+            return False
         self.layout_state = deepcopy(result)
         self.layout_state["slot_mapping_validated"] = False
         if not result["accepted"]:

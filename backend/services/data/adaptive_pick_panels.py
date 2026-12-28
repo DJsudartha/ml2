@@ -17,6 +17,10 @@ import numpy as np
 
 from backend.services.data.vod_layouts import slot_bounds_for_frame
 
+# Reason for a distinct frame that falls between two sampled validations: the
+# controller did not judge it, so it is neither accepted nor a layout failure.
+AWAITING_LAYOUT_VALIDATION = "awaiting_layout_validation"
+
 
 class _SearchBudgetExceeded(RuntimeError):
     def __init__(self, work, limit):
@@ -1004,7 +1008,7 @@ class AdaptiveLayoutController:
                 # Keep calibration state, but never certify a distinct unsampled
                 # frame (which may already be transitioning) using stale boxes.
                 cached.update(accepted=False, slots={}, panels={}, structural_grids={},
-                              reason="awaiting_layout_validation", review_required=True)
+                              reason=AWAITING_LAYOUT_VALIDATION, review_required=True)
             return cached
         self._frame_shape = frame.shape
         self._next_validation = time_sec + self.validation_interval_sec

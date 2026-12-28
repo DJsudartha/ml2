@@ -15,6 +15,7 @@ from backend.scripts.capture_complete_drafts import capture_layout, capture_trac
 from backend.services.data.broadcast_hero_names import read_broadcast_hero_names
 from backend.services.data.complete_draft import (
     CompletionTracker,
+    ReferenceCompletionTracker,
     portrait_similarity,
     similarity,
 )
@@ -225,10 +226,8 @@ def test_legacy_capture_profile_retains_fixed_layout_behavior():
     assert tracker.layout_state is None
 
 
-@pytest.mark.parametrize("adaptive", [True, False])
-def test_capture_preserves_layout_chronology_eligibility(monkeypatch, tmp_path, adaptive):
-    import backend.scripts.capture_complete_drafts as command
-
+def synthetic_draft_images():
+    """An empty-overlay baseline and a draft whose ten slots hold distinct portraits."""
     layout = {**geometry(), "anchors": [{"bounds": [.1, .1, .1, .1], "hashes": ["0"]}]}
     baseline = broadcast()
     rng = np.random.default_rng(516)
@@ -241,6 +240,14 @@ def test_capture_preserves_layout_chronology_eligibility(monkeypatch, tmp_path, 
         complete[y + 3:y + height - 3, x + 3:x + width - 3] = rng.integers(
             0, 180, (height - 6, width - 6, 3), dtype=np.uint8
         )
+    return layout, baseline, complete
+
+
+@pytest.mark.parametrize("adaptive", [True, False])
+def test_capture_preserves_layout_chronology_eligibility(monkeypatch, tmp_path, adaptive):
+    import backend.scripts.capture_complete_drafts as command
+
+    layout, baseline, complete = synthetic_draft_images()
     baseline_path = tmp_path / "empty.png"
     assert cv2.imwrite(str(baseline_path), baseline)
     manifest = tmp_path / "manifest.json"
@@ -808,3 +815,198 @@ def test_inconclusive_outer_border_frame_keeps_capture_calibration_and_verified_
     assert tracker.layout_state["geometry_epoch"] == 1 and tracker.layout_state["slot_mapping_validated"]
     assert event["final_slot_verified"] and event["timestamp_sec"] == 2.
     assert event["final_artwork_persisted"] is False
+
+
+# --- Tracking continuity across layout-validation sampling -------------------------------
+# A real broadcast delivers ~30 fps, while the layout controller validates geometry only
+# every .25 s. Frames between validations are not layout failures.
+
+SOURCE_FPS = 30
+
+
+def adaptive_tracker(kind, minimum_frames=3):
+    layout, baseline, complete = synthetic_draft_images()
+    resolved = capture_layout({"version": "synthetic-v1", "layout": layout,
+                               "layouts": {"standard": layout}})
+    if kind == "reference":
+        tracker = ReferenceCompletionTracker(
+            resolved, complete, minimum_frames=minimum_frames, calibration_frame=baseline
+        )
+    else:
+        tracker = CompletionTracker(resolved, baseline, minimum_frames=minimum_frames)
+    return tracker, baseline, complete
+
+
+def first_completion(tracker, baseline, complete, step, empty_sec=1.5, filled_sec=3.0):
+    for index in range(round((empty_sec + filled_sec) / step)):
+        time_sec = index * step
+        result = observe(tracker, baseline if time_sec < empty_sec else complete, time_sec)
+        if result is not None:
+            return result
+    return None
+
+
+@pytest.mark.parametrize("step", [.4, 1 / SOURCE_FPS], ids=["every_frame_sampled", "30_fps"])
+@pytest.mark.parametrize("kind", ["completion", "reference"])
+def test_unsampled_layout_observations_do_not_prevent_visual_completion(kind, step):
+    tracker, baseline, complete = adaptive_tracker(kind)
+
+    result = first_completion(tracker, baseline, complete, step)
+
+    assert result is not None and tracker.swap_seen is False
+
+
+def test_unsampled_layout_observations_do_not_discard_lock_candidates():
+    tracker, baseline, complete = adaptive_tracker("completion")
+
+    first_completion(tracker, baseline, complete, 1 / SOURCE_FPS)
+
+    assert len(tracker.lock_event_crops) == 10
+
+
+def warmed_adaptive_tracker():
+    """Accept the layout, then observe two complete frames, each at a validation time."""
+    tracker, baseline, complete = adaptive_tracker("completion", minimum_frames=5)
+    for index in range(3):
+        observe(tracker, baseline, index * .3)
+    observe(tracker, complete, .9)
+    observe(tracker, complete, 1.2)
+    assert tracker.lock_candidates and tracker.previous
+    return tracker, np.full_like(complete, 35)
+
+
+def test_frame_awaiting_layout_validation_leaves_tracking_and_layout_state_untouched():
+    tracker, blank = warmed_adaptive_tracker()
+    before = (set(tracker.lock_candidates), set(tracker.previous), tracker.layout_state)
+
+    assert observe(tracker, blank, 1.25) is None  # inside the .25 s validation interval
+
+    assert (set(tracker.lock_candidates), set(tracker.previous),
+            tracker.layout_state) == before
+    assert tracker.layout_state["accepted"] is True
+
+
+def test_failed_layout_validation_still_interrupts_tracking():
+    tracker, blank = warmed_adaptive_tracker()
+
+    assert observe(tracker, blank, 1.5) is None  # a validation is due and finds no panels
+
+    assert tracker.layout_state["accepted"] is False
+    assert tracker.layout_state["frame_evaluated"] is True
+    assert tracker.previous == {} and tracker.previous_complete is None
+    assert tracker.lock_candidates == {}
+
+
+# --- Vertical calibrations ----------------------------------------------------------------
+
+VERTICAL_PANELS = {"blue": [60, 100, 100, 350], "red": [840, 100, 100, 350]}
+BOTH_VERTICAL = {"blue": "vertical", "red": "vertical"}
+BLUE_FORWARD_RED_REVERSE = {"blue": "forward", "red": "reverse"}
+
+
+def vertical_broadcast():
+    frame = np.full((600, 1000, 3), 35, np.uint8)
+    for left in (60, 840):
+        cv2.rectangle(frame, (left, 100), (left + 100, 450), (240,) * 3, 2)
+        for index in range(1, 5):
+            y = 100 + index * 70
+            cv2.line(frame, (left, y), (left + 100, y), (240,) * 3, 2)
+    return frame
+
+
+def save_vertical(tmp_path, directions=BLUE_FORWARD_RED_REVERSE, profiles=None, name="vertical"):
+    source = tmp_path / f"{name}.png"
+    assert cv2.imwrite(str(source), vertical_broadcast())
+    output = tmp_path / f"{name}.json"
+    save_calibration(source, output, profiles or {}, "pilot", VERTICAL_PANELS, BOTH_VERTICAL,
+                     directions, {}, name, structural_grids=VERTICAL_PANELS)
+    return load_calibration_profiles(output)
+
+
+def vertical_geometry():
+    return {"coordinate_space": "normalized", "slots": {
+        **{f"blue_pick{i + 1}": [.06, .17 + i * .12, .1, .12] for i in range(5)},
+        **{f"red_pick{i + 1}": [.84, .17 + i * .12, .1, .12] for i in range(5)},
+    }}
+
+
+@pytest.mark.parametrize("directions", [
+    BLUE_FORWARD_RED_REVERSE, {"blue": "reverse", "red": "forward"},
+], ids=["blue_forward_red_reverse", "blue_reverse_red_forward"])
+def test_saved_vertical_calibration_resolves_and_keeps_its_screen_slot_names(tmp_path, directions):
+    profile = save_vertical(tmp_path, directions)["pilot"]
+
+    resolved = capture_layout(profile)
+
+    identity = {slot: slot for slot in resolved["slots"]}
+    assert resolved["slot_mapping"] == identity
+    assert resolved["adaptive_panels"]["registry"]["layouts"]["vertical"]["slot_mapping"] == identity
+
+
+def test_saved_vertical_calibration_is_validated_and_cropped_by_the_capture_tracker(tmp_path):
+    tracker = CompletionTracker(
+        capture_layout(save_vertical(tmp_path)["pilot"]), vertical_broadcast()
+    )
+
+    for time_sec in (0., 1., 2.):
+        validate_layout(tracker, vertical_broadcast(), time_sec)
+
+    assert tracker.layout_state["accepted"] and tracker.layout_state["slot_mapping_validated"]
+    assert tracker.bounds["blue_pick1"][1] < tracker.bounds["blue_pick5"][1]  # forward: top first
+    assert tracker.bounds["red_pick1"][1] > tracker.bounds["red_pick5"][1]  # reverse: bottom first
+
+
+def test_vertical_variant_does_not_make_an_existing_horizontal_profile_unloadable(tmp_path):
+    source = tmp_path / "horizontal.png"
+    assert cv2.imwrite(str(source), broadcast())
+    horizontal_output = tmp_path / "horizontal.json"
+    horizontal_panels = {"blue": [40, 390, 350, 150], "red": [610, 390, 350, 150]}
+    save_calibration(source, horizontal_output, {}, "pilot", horizontal_panels,
+                     {"blue": "horizontal", "red": "horizontal"}, BLUE_FORWARD_RED_REVERSE,
+                     {}, "horizontal", structural_grids=horizontal_panels)
+    profiles = load_calibration_profiles(horizontal_output)
+
+    profile = save_vertical(tmp_path, profiles=profiles, name="added_vertical")["pilot"]
+    resolved = capture_layout(profile)
+
+    registered = resolved["adaptive_panels"]["registry"]["layouts"]
+    assert set(registered) >= {"horizontal", "added_vertical"}
+    identity = {slot: slot for slot in resolved["slots"]}
+    assert resolved["slot_mapping"] == identity
+    assert all(item["slot_mapping"] == identity for item in registered.values())
+
+
+def test_vertical_stack_beside_a_horizontal_panel_keeps_stack_names_and_default_convention():
+    layout = vertical_geometry()
+    layout["slots"].update({f"red_pick{i + 1}": [.89 - i * .07, .65, .07, .25] for i in range(5)})
+
+    mapping = capture_layout({"layout": layout})["slot_mapping"]
+
+    assert mapping == {slot: slot for slot in layout["slots"]}
+
+
+def test_vertical_stack_names_that_collide_with_the_team_convention_fail_closed():
+    layout = vertical_geometry()
+    layout["slots"].update({
+        **{f"red_pick{i + 1}": [.06, .17 + i * .12, .1, .12] for i in range(5)},
+        **{f"blue_pick{i + 1}": [.61 + i * .07, .65, .07, .25] for i in range(5)},
+    })
+
+    with pytest.raises(ValueError, match="set slot_mapping"):
+        capture_layout({"layout": layout})
+
+
+def test_explicit_slot_mapping_still_overrides_vertical_stacks():
+    layout = vertical_geometry()
+    mapping = {slot: slot for slot in layout["slots"]}
+    mapping["blue_pick1"], mapping["blue_pick5"] = "blue_pick5", "blue_pick1"
+
+    assert capture_layout({"layout": {**layout, "slot_mapping": mapping}})["slot_mapping"] == mapping
+
+
+def test_coincident_slot_centers_still_fail_closed():
+    layout = geometry()
+    layout["slots"]["blue_pick2"] = list(layout["slots"]["blue_pick1"])
+
+    with pytest.raises(ValueError, match="distinct"):
+        capture_layout({"layout": layout})

@@ -1,9 +1,11 @@
 # ML² Docker and CI/CD runbook
 
-This branch prepares a container and release gates. It does **not** change the
-running [GitHub Pages site](https://djsudartha.github.io/ml2/) or the running
-[Render backend](https://ml2-backend-sfy3.onrender.com). Do not switch the Render
-runtime or merge this branch until the image and service cutover are approved.
+This branch prepares a container and release gates. Previously documented service
+URLs are the [GitHub Pages site](https://djsudartha.github.io/ml2/) and
+[Render backend](https://ml2-backend-sfy3.onrender.com). Their current live health,
+deployed revisions and service settings were not independently verified for the
+Dori follow-up. Do not switch the Render runtime or merge this branch until the
+image and service cutover are approved.
 
 ## What the workflows do
 
@@ -22,9 +24,11 @@ runtime or merge this branch until the image and service cutover are approved.
   `RENDER_DEPLOY_HOOK_URL` to request that exact commit. A successful hook call
   means a deploy was queued, not that the service is healthy.
 
-The current Pages Actions variable is
-`VITE_API_BASE_URL=https://ml2-backend-sfy3.onrender.com`. Keep the value as an
-origin, without `/draft`, `/ml2/` or a trailing path. The FastAPI CORS list
+The previously documented Pages Actions variable value is
+`VITE_API_BASE_URL=https://ml2-backend-sfy3.onrender.com`; its current GitHub value
+has not been independently verified. Confirm the approved public API origin before
+release. Keep the value as an origin, without `/draft`, `/ml2/` or a trailing path.
+The FastAPI CORS list
 allows `https://djsudartha.github.io`; `/ml2/` is a URL path, not an origin.
 
 ## Local Docker check

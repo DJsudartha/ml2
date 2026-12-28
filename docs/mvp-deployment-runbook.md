@@ -1,6 +1,7 @@
 # ML² MVP deployment runbook
 
-For the current live Pages and Render service and the proposed Docker path, see
+For the checked-in release workflows, previously documented service URLs and
+proposed Docker path, see
 [`docker-cicd-runbook.md`](docker-cicd-runbook.md). This earlier runbook records
 pre-deployment preparation and its host-status statements are historical.
 
@@ -13,9 +14,9 @@ revision passes Dori-specific readiness checks.
 
 ## Established configuration and remaining setting
 
-The checked-in `.github/workflows/deploy-to-pages.yml` publishes `frontend/dist` to GitHub Pages on a push to `main` or a manual dispatch. Vite uses `/ml2/`; the frontend has one page and no client-side URL routes requiring a Pages 404 rewrite. The intended frontend origin is `https://djsudartha.github.io` (application URL `https://djsudartha.github.io/ml2/`), already explicitly allowed by `backend/main.py` CORS. An origin never includes `/ml2/`.
+The checked-in `.github/workflows/deploy-to-pages.yml` publishes `frontend/dist` to GitHub Pages after successful CI for a push to current `main`, or a manual dispatch from `main`. Vite uses `/ml2/`; the frontend has one page and no client-side URL routes requiring a Pages 404 rewrite. The intended frontend origin is `https://djsudartha.github.io` (application URL `https://djsudartha.github.io/ml2/`), already explicitly allowed by `backend/main.py` CORS. An origin never includes `/ml2/`.
 
-No backend deployment definition or deployed backend URL exists in this checkout. The user confirmed that the historical Render backend was abandoned; there is no active backend host to reuse. Before approval, select a host and confirm its HTTPS service URL, connected repository, deployment branch and auto-deploy setting. Hosting selection and the confirmed backend URL remain blockers. Render is an option, not a selected provider.
+Historical pre-deployment record: this checkout then had no backend deployment definition or confirmed deployed backend URL, and the user had reported the earlier Render backend abandoned. That record does not describe the current service. The later Docker runbook records release workflows and a previously documented Render URL; current service linkage, branch, auto-deploy settings and live health still require confirmation before release.
 
 Set the GitHub **repository Actions variable** `VITE_API_BASE_URL` to that confirmed HTTPS origin, without `/draft`. It is public build configuration, not a secret. Pages now runs `npm run build:deploy`, which rejects missing, HTTP, loopback and malformed origins before Vite can embed its local default. `npm run build` remains usable for local integration/CI; it is not the public deployment command. A changed API URL requires rebuilding Pages. Do not put credentials in any `VITE_*` setting.
 

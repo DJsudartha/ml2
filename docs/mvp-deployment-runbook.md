@@ -1,16 +1,22 @@
 # ML² MVP deployment runbook
 
-For the current live Pages and Render service and the proposed Docker path, see
+For the checked-in release workflows, previously documented service URLs and
+proposed Docker path, see
 [`docker-cicd-runbook.md`](docker-cicd-runbook.md). This earlier runbook records
 pre-deployment preparation and its host-status statements are historical.
 
 Status: configuration preparation only. No deployment or merge is authorized by this runbook.
 
+For the Dori catalog release, follow the proposed
+[`#150 publication gate and rollback order`](dori-release-plan.md). The checked-in
+Render workflow is main-only; hold Pages publication until the approved backend
+revision passes Dori-specific readiness checks.
+
 ## Established configuration and remaining setting
 
-The checked-in `.github/workflows/deploy-to-pages.yml` publishes `frontend/dist` to GitHub Pages on a push to `main` or a manual dispatch. Vite uses `/ml2/`; the frontend has one page and no client-side URL routes requiring a Pages 404 rewrite. The intended frontend origin is `https://djsudartha.github.io` (application URL `https://djsudartha.github.io/ml2/`), already explicitly allowed by `backend/main.py` CORS. An origin never includes `/ml2/`.
+The checked-in `.github/workflows/deploy-to-pages.yml` publishes `frontend/dist` to GitHub Pages after successful CI for a push to current `main`, or a manual dispatch from `main`. Vite uses `/ml2/`; the frontend has one page and no client-side URL routes requiring a Pages 404 rewrite. The intended frontend origin is `https://djsudartha.github.io` (application URL `https://djsudartha.github.io/ml2/`), already explicitly allowed by `backend/main.py` CORS. An origin never includes `/ml2/`.
 
-No backend deployment definition or deployed backend URL exists in this checkout. The user confirmed that the historical Render backend was abandoned; there is no active backend host to reuse. Before approval, select a host and confirm its HTTPS service URL, connected repository, deployment branch and auto-deploy setting. Hosting selection and the confirmed backend URL remain blockers. Render is an option, not a selected provider.
+Historical pre-deployment record: this checkout then had no backend deployment definition or confirmed deployed backend URL, and the user had reported the earlier Render backend abandoned. That record does not describe the current service. The later Docker runbook records release workflows and a previously documented Render URL; current service linkage, branch, auto-deploy settings and live health still require confirmation before release.
 
 Set the GitHub **repository Actions variable** `VITE_API_BASE_URL` to that confirmed HTTPS origin, without `/draft`. It is public build configuration, not a secret. Pages now runs `npm run build:deploy`, which rejects missing, HTTP, loopback and malformed origins before Vite can embed its local default. `npm run build` remains usable for local integration/CI; it is not the public deployment command. A changed API URL requires rebuilding Pages. Do not put credentials in any `VITE_*` setting.
 
@@ -30,11 +36,11 @@ Start command:
 python -m uvicorn backend.main:app --host 0.0.0.0 --port "$PORT"
 ```
 
-Health check path: `/health`. Configure the host's Python runtime to a supported Python 3.12 release. Environment: `LOCAL_DRAFT_ADVISOR_BACKEND=tfidf` (also the application default). No Liquipedia, YouTube, LLM or training credentials are required for serving. Leave `ML2_SIMULATOR_HERO_POOL` unset to use the packaged 133-hero catalog; an override must be an existing runtime JSON file. Optionally set `ML2_DISABLED_HEROES` to comma-separated exact hero names. Restart after configuration changes. Ensure no old advisor override selects sentence-transformer embeddings.
+Health check path: `/health`. Configure the host's Python runtime to a supported Python 3.12 release. Environment: `LOCAL_DRAFT_ADVISOR_BACKEND=tfidf` (also the application default). No Liquipedia, YouTube, LLM or training credentials are required for serving. Leave `ML2_SIMULATOR_HERO_POOL` unset to use the packaged 134-hero catalog, including Dori; an override must be an existing runtime JSON file. Optionally set `ML2_DISABLED_HEROES` to comma-separated exact hero names. Restart after configuration changes. Ensure no old advisor override selects sentence-transformer embeddings.
 
 `backend/requirements.txt`, rather than the stale root `requirements.txt`, is the dependency source. It includes FastAPI, Uvicorn, Pydantic, HTTPX and the scientific dependencies currently imported by advisor/legacy compatibility modules. Do not remove them based solely on the contextual scorer's standard-library implementation. The requirements also include optional embedding packages; this preparation does not change that dependency graph.
 
-The source checkout must include `backend/scripts/export_backend_mvp.py`, `backend/services/modeling/contextual_mvp.py` and the committed `backend/services/modeling/mvp_artifacts/contextual-v1.json` (28,189 bytes). Its SHA-256 must remain `59be2a4013f89d284daa1e637d2ce5a8874cc6e7efb320409d796421199a898e`. Runtime validates and caches it once per process. No source datasets, protected labels or model refitting are needed. `/health` is a liveness check; the build preflight and real recommendation request below check serving readiness.
+The source checkout must include `backend/scripts/export_backend_mvp.py`, `backend/services/modeling/contextual_mvp.py` and the active committed `backend/services/modeling/mvp_artifacts/contextual-v1-dori.json` (28,201 bytes). Its SHA-256 is `5467be69b1fb20ccd7a9859b3987c56580914a15b6e1c1b6e6263adbf8a53dac`. Runtime validates and caches it once per process. The original `contextual-v1.json` remains unchanged for the incumbent replay. No source datasets, protected labels or model refitting are needed. `/health` is a liveness check; the build preflight and real recommendation request below check serving readiness.
 
 ## Local release checks
 
@@ -79,4 +85,12 @@ Check the chosen host's plan and cold-start behavior before release. A sleeping/
 
 ## Rollback
 
-Record last-known-good deployment revisions before each release. For later backend releases, redeploy the prior successful revision using the chosen host's rollback mechanism and restore recorded settings. On the first backend deployment there is no working backend revision to roll back to: disable the failed service and restore the previous frontend deployment if necessary. In GitHub Actions/Pages, redeploy the prior approved frontend revision using the Pages workflow's manual dispatch ref if Pages policy permits it, or revert the release commit through a normal approved revert PR and let `main` publish again. Restore the prior API repository variable before rebuilding if it changed. Verify `/health`, recommendation JSON, CORS and the Pages app after rollback. Do not rewrite source/snapshot hashes or reset main history.
+For the Dori catalog release, use the frontend-only source-SHA rollback and
+backend retention steps in [`dori-release-plan.md`](dori-release-plan.md).
+Do not rerun a stale Pages `workflow_run`, rely on an expired Pages artifact,
+or revert the whole Dori PR to roll back only the frontend. Record the active
+backend SHA and keep it Dori-compatible until Dori-era browser sessions have
+been retired. Restore the prior API origin only if the owner separately
+approved changing it. Verify `/health`, Dori pick/ban requests, artifact digest,
+CORS and the Pages source SHA after rollback. Do not rewrite hashes or Git
+history.

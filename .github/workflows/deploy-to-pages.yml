@@ -5,15 +5,16 @@ on:
     workflows: ["CI"]
     types: [completed]
   workflow_dispatch:
+    inputs:
+      frontend_source_sha:
+        description: "Optional full commit SHA for a previous frontend source revision on main"
+        required: false
+        type: string
 
 permissions:
   contents: read
   pages: write
   id-token: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: true
 
 jobs:
   build:
@@ -32,7 +33,44 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || (github.event.inputs.frontend_source_sha != '' && github.event.inputs.frontend_source_sha) || github.sha }}
+          fetch-depth: 0
+
+      - name: Validate selected frontend source
+        if: github.event_name == 'workflow_dispatch'
+        id: frontend-source
+        env:
+          REQUESTED_SHA: ${{ github.event.inputs.frontend_source_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_sha="$(git rev-parse HEAD)"
+          current_main="$(git ls-remote origin refs/heads/main | cut -f1)"
+          test "$current_main" = "$GITHUB_SHA"
+          if [[ -n "$REQUESTED_SHA" ]]; then
+            if [[ ! "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "frontend_source_sha must be a full lowercase 40-character commit SHA" >&2
+              exit 1
+            fi
+            test "$source_sha" = "$REQUESTED_SHA"
+            git fetch --no-tags origin refs/heads/main
+            if ! git merge-base --is-ancestor "$source_sha" FETCH_HEAD; then
+              echo "frontend_source_sha must be reachable from current main" >&2
+              exit 1
+            fi
+          else
+            test "$source_sha" = "$GITHUB_SHA"
+          fi
+          echo "sha=$source_sha" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Frontend source"
+            echo "Source commit: \`$source_sha\`"
+            if [[ -n "$REQUESTED_SHA" ]]; then
+              echo "Mode: selected historical frontend source; backend source remains current main."
+            else
+              echo "Mode: current main frontend source."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify successful CI tested current main
         if: github.event_name == 'workflow_run'
@@ -63,8 +101,20 @@ jobs:
           path: frontend/dist
 
   deploy:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     needs: build
+    # Unrelated CI completions never join this queue. Keep pending releases
+    # instead of replacing them; the environment reviewer selects publication.
+    concurrency:
+      group: "pages"
+      cancel-in-progress: false
+      queue: max
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

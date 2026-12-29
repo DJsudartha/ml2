@@ -17,8 +17,8 @@ from backend.services.modeling.mvp_constants import ALLOWED_GAMES, BATCHES, SOUR
 from backend.services.modeling.ban_constants import BAN_SEQUENCE
 from backend.services.modeling.pick_constants import PICK_SEQUENCE
 
-ARTIFACT = Path(__file__).with_name("mvp_artifacts") / "contextual-v1.json"
-ARTIFACT_SHA256 = "59be2a4013f89d284daa1e637d2ce5a8874cc6e7efb320409d796421199a898e"
+ARTIFACT = Path(__file__).with_name("mvp_artifacts") / "contextual-v1-dori.json"
+ARTIFACT_SHA256 = "5467be69b1fb20ccd7a9859b3987c56580914a15b6e1c1b6e6263adbf8a53dac"
 BATCH_INDEX = (0, 1, 1, 2, 2, 3, 4, 5, 5, 6)
 BATCH_START = (0, 1, 3, 5, 6, 7, 9)
 BATCH_SIZE = (1, 2, 2, 1, 1, 2, 1)

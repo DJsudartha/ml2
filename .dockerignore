@@ -36,4 +36,4 @@
 !backend/services/modeling/feature_engineering_profile.py
 !backend/services/modeling/hero_power_model.py
 !backend/services/modeling/mvp_artifacts/
-!backend/services/modeling/mvp_artifacts/contextual-v1.json
+!backend/services/modeling/mvp_artifacts/contextual-v1-dori.json

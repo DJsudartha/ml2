@@ -1,9 +1,11 @@
 # ML² Docker and CI/CD runbook
 
-This branch prepares a container and release gates. It does **not** change the
-running [GitHub Pages site](https://djsudartha.github.io/ml2/) or the running
-[Render backend](https://ml2-backend-sfy3.onrender.com). Do not switch the Render
-runtime or merge this branch until the image and service cutover are approved.
+This branch prepares a container and release gates. Previously documented service
+URLs are the [GitHub Pages site](https://djsudartha.github.io/ml2/) and
+[Render backend](https://ml2-backend-sfy3.onrender.com). Their current live health,
+deployed revisions and service settings were not independently verified for the
+Dori follow-up. Do not switch the Render runtime or merge this branch until the
+image and service cutover are approved.
 
 ## What the workflows do
 
@@ -22,9 +24,11 @@ runtime or merge this branch until the image and service cutover are approved.
   `RENDER_DEPLOY_HOOK_URL` to request that exact commit. A successful hook call
   means a deploy was queued, not that the service is healthy.
 
-The current Pages Actions variable is
-`VITE_API_BASE_URL=https://ml2-backend-sfy3.onrender.com`. Keep the value as an
-origin, without `/draft`, `/ml2/` or a trailing path. The FastAPI CORS list
+The previously documented Pages Actions variable value is
+`VITE_API_BASE_URL=https://ml2-backend-sfy3.onrender.com`; its current GitHub value
+has not been independently verified. Confirm the approved public API origin before
+release. Keep the value as an origin, without `/draft`, `/ml2/` or a trailing path.
+The FastAPI CORS list
 allows `https://djsudartha.github.io`; `/ml2/` is a URL path, not an origin.
 
 ## Local Docker check
@@ -43,7 +47,7 @@ docker rm --force ml2-local
 
 The image uses Python 3.12, a non-root user and a single Uvicorn process. It
 contains the FastAPI import closure and
-`backend/services/modeling/mvp_artifacts/contextual-v1.json`. Its build-time
+`backend/services/modeling/mvp_artifacts/contextual-v1-dori.json`. Its build-time
 preflight loads the 17-game serving snapshot and runs pick and ban advice.
 `.dockerignore` allows only serving code, the requirements file and that
 artifact; no raw datasets, reviews, holdouts, frontend bundle or local secrets
@@ -111,14 +115,23 @@ deploy status and run the live smoke separately.
   Source runtime back to Python with its recorded build/start settings.
   Recheck `/health`, all recommendation endpoints and CORS. Keep auto-deploy Off
   until the failure is understood.
-- If Pages fails, redeploy the last working Pages commit using GitHub Actions
-  after confirming its API URL. Do not repoint `VITE_API_BASE_URL` to localhost.
-  If a bad `main` commit caused the issue, revert it through the normal PR and
-  passing CI path.
+- For a frontend-only Pages rollback, dispatch `deploy-to-pages.yml` from
+  current `main` with `frontend_source_sha` set to the full SHA of the prior
+  known-good frontend revision. The workflow rebuilds only that frontend
+  source and keeps the current API origin/backend. Do not rerun an old
+  `workflow_run` after `main` advances: its current-main guard rejects that
+  SHA. Do not use a full backend/frontend revert for a frontend-only rollback.
+  See [`dori-release-plan.md`](dori-release-plan.md) for the Dori SHA, command,
+  approval gate and verification steps.
 - Render Free retains only a limited number of prior deploys for dashboard
   rollback, so record the working commit before cutover.
 
 ## Remaining release gate
+
+The Dori catalog release also requires the
+[`#150 publication gate and rollback order`](dori-release-plan.md): hold Pages
+before merging unless the exact reviewed backend revision is already deployed
+and validated. The existing manual backend workflow cannot deploy a PR branch.
 
 No Docker switch or automatic backend release is enabled by this branch.
 Approval requires a passing Docker CI job with measured image/memory values,

@@ -30,9 +30,11 @@ The same payload works with `/draft/advise-picks`; its response keeps the existi
 
 ## Behavior and source
 
-`backend/services/modeling/mvp_artifacts/contextual-v1.json` is a 28,189-byte compact serving artifact. It contains global, batch, side, ally, and enemy counts from exactly 17 finalized development games across 16 matches: 119 batches, 170 positive memberships, and 51 historically observed heroes. The exact game and match inventories are in the artifact. It also contains team-specific first- and second-phase ban counts from those games and a 133-hero simulator pool copied from the current simulator catalog. It contains no raw game examples, review exports, query targets, holdout payloads, or unverified candidates.
+`backend/services/modeling/mvp_artifacts/contextual-v1-dori.json` is a 28,201-byte compact serving artifact. It contains the unchanged global, batch, side, ally, and enemy counts from exactly 17 finalized development games across 16 matches: 119 batches, 170 positive memberships, and 51 historically observed heroes. The exact game and match inventories are unchanged. It also contains the unchanged team-specific first- and second-phase ban counts and the 134-name current simulator pool, including Dori. It contains no raw game examples, review exports, query targets, holdout payloads, or unverified candidates. The original `contextual-v1.json` remains unchanged for the incumbent replay.
 
-The artifact derives from `contextual-full-development-ordered-bans-v2.json`, source file SHA-256 `2db7d7456e1c66794e6c9fc2ab1c27bdbdb46d1ce0df3b89409f9ec0834b9657`, payload hash `06d622ed38f909c5d8ee914c82f474b5bd1a968bde29cadb0159225d33f23fd3`, and corrected dataset hash `4dcfafa3b3cbeb5a845f2a55f7fff142eb49f92190979f6cf4472a602cd52431`. The exported artifact hash is `59be2a4013f89d284daa1e637d2ce5a8874cc6e7efb320409d796421199a898e`. The conversion utility rejects source bytes unless the complete snapshot hash and static development record allowlist pass before JSON payload decoding. Runtime reads only the compact artifact, checks its exact hash before decoding, and caches it once per process.
+The active artifact derives from the same pinned development source and unchanged payload and dataset identities. Its exported artifact SHA-256 is `5467be69b1fb20ccd7a9859b3987c56580914a15b6e1c1b6e6263adbf8a53dac`; only its simulator catalog and full frontend-source digest differ from the incumbent artifact. The conversion utility rejects source bytes unless the complete snapshot hash and static development record allowlist pass before JSON payload decoding. Runtime reads only the active compact artifact, checks its exact hash before decoding, and caches it once per process.
+
+`simulator_source_sha256` hashes the raw bytes of `frontend/src/features/draft-simulator/data/heroes.ts`, including checkout line endings. Both retained exports recorded CRLF source bytes; an otherwise identical LF checkout produces a different source digest. This declaration does not require a runtime checkout to share those line endings. Reproduction must record the source bytes and line-ending policy; do not regenerate or re-pin an artifact merely to match a local checkout. The artifact files themselves have `-text` Git attributes and are checked without line-ending normalization.
 
 The contextual scorer preserves the frozen weights: global 0.20, batch 0.35, side 0.15, ally 0.15, enemy 0.15, conditional smoothing strength 10, and global pseudocount 1. Seven synthetic golden cases compare all components and top-five rankings with the original scorer. Bans only filter pick candidates; they do not change contextual score statistics. Ban recommendation scores are observed team/phase frequencies, without counter-pick or predicted-win claims.
 
@@ -66,8 +68,10 @@ changes serving configuration or the active process.
 The replay uses the existing `tests/mvp_golden.json`. Its SHA-256 after CRLF-to-LF normalization
 is `81b22622e661f5ae89117b05e1134af7ecedb614e84644e3373027e8f0df2ce5`; other input changes
 are rejected before decoding. `--inputs` permits an identical copy. Artifact bytes are
-checked exactly against the existing serving pin; no line-ending normalization applies to
-the artifact. Run without simulator-pool or disabled-hero overrides so the replay remains
+checked exactly against the retained `contextual-v1.json` incumbent pin,
+`59be2a4013f89d284daa1e637d2ce5a8874cc6e7efb320409d796421199a898e`; no line-ending
+normalization applies to the artifact. This replay does not verify the active
+`contextual-v1-dori.json` serving artifact or its serving pin. Run without simulator-pool or disabled-hero overrides so the replay remains
 pinned. No network, source snapshot, training record, review label or media access is needed.
 
 The JSON report answers which incumbent bytes were checked, whether the synthetic inference

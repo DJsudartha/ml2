@@ -135,5 +135,6 @@ export const heroes: Hero[] = [
   { id: 130, name: "Obsidia", role: ["Marksman"], image: `${BASE}HeroIcon/Obsidia.png` },
   { id: 131, name: "Sora", role: ["Fighter", "Assassin"], image: `${BASE}HeroIcon/Sora.png` },
   { id: 132, name: "Marcel", role: ["Support"], image: `${BASE}HeroIcon/Marcel.png`},
-  { id: 133, name: "Hirara", role: ["Assassin"], image: `${BASE}HeroIcon/Hirara.png`}
+  { id: 133, name: "Hirara", role: ["Assassin"], image: `${BASE}HeroIcon/Hirara.png`},
+  { id: 134, name: "Dori", role: ["Mage"], image: `${BASE}SimulatorHeroIcon/Dori.png`}
 ];

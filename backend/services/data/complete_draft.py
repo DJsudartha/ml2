@@ -80,7 +80,8 @@ def resolve_slot_mapping(layout, *, allow_legacy_empty=False):
     The owner-confirmed tournament default assigns the five leftmost rectangles
     to Blue from left to right and the five rightmost rectangles to Red from
     right to left. A vertical stack has no such order, so it keeps the screen-slot
-    names it was saved with. A registered layout may override either convention
+    names it was saved with; these identify screen positions (owner-approved) and
+    do not establish chronological pick order. A registered layout may override either convention
     with a complete physical-key to logical-key ``slot_mapping``.
     """
     logical_slots = {

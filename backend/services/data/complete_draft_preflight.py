@@ -85,11 +85,13 @@ def profile_compatibility(frames, tracker) -> dict[str, Any]:
         analysis = analysis_image(frame)
         # An adaptive tracker reports an anchor only after validating the layout;
         # without this its anchor score is 0.0 and every adaptive profile abstains.
-        tracker.validate_layout(analysis, timestamp)
+        layout_validated = tracker.validate_layout(analysis, timestamp)
         if analysis.shape != tracker.shape:
             continue
         result["shape_matches"] += 1
-        score = tracker.anchor_score(analysis)
+        # A frame awaiting validation leaves the last accepted state in place; it must not
+        # reuse that state as its own anchor evidence.
+        score = tracker.anchor_score(analysis) if layout_validated else 0.0
         if score is None:
             continue
         maximum = result["maximum_anchor_score"]

@@ -1021,3 +1021,26 @@ def test_coincident_slot_centers_still_fail_closed():
 
     with pytest.raises(ValueError, match="distinct"):
         capture_layout({"layout": layout})
+
+
+def dense_preflight(frames_count):
+    from backend.services.data.complete_draft_preflight import profile_compatibility
+
+    tracker, baseline, _ = adaptive_tracker("completion")
+    frames = [(temporal_frame(baseline, index / SOURCE_FPS), index / SOURCE_FPS)
+              for index in range(frames_count)]
+    return profile_compatibility(frames, tracker)
+
+
+def test_dense_preflight_counts_only_validated_frames_as_anchors():
+    # 24 frames at 30 fps hold one validated acceptance; the rest await validation.
+    short = dense_preflight(24)
+
+    assert short["compatible"] is False
+    assert short["samples_examined"] == 24 and short["anchor_samples"] < 3
+
+
+def test_dense_preflight_still_accepts_a_stable_layout_given_enough_time():
+    long = dense_preflight(90)
+
+    assert long["compatible"] is True and long["anchor_samples"] == 3

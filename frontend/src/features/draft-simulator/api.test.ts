@@ -84,6 +84,21 @@ describe("draft simulator API client", () => {
     );
   });
 
+  it("accepts a Dori recommendation from the expanded serving catalog", async () => {
+    const doriResponse: RecommendationResponse = {
+      team: "blue",
+      recommendations: [
+        { hero: "Dori", rank: 1, score: 7.25, reasons: ["role fit"] },
+      ],
+    };
+    mockFetch({
+      ok: true,
+      json: vi.fn().mockResolvedValue(doriResponse),
+    });
+
+    await expect(fetchPickRecommendations(payload)).resolves.toEqual(doriResponse);
+  });
+
   it.each([
     ["ban", fetchBanAdvice, "/draft/advise-bans"],
     ["pick", fetchPickAdvice, "/draft/advise-picks"],

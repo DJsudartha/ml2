@@ -115,10 +115,14 @@ deploy status and run the live smoke separately.
   Source runtime back to Python with its recorded build/start settings.
   Recheck `/health`, all recommendation endpoints and CORS. Keep auto-deploy Off
   until the failure is understood.
-- If Pages fails, redeploy the last working Pages commit using GitHub Actions
-  after confirming its API URL. Do not repoint `VITE_API_BASE_URL` to localhost.
-  If a bad `main` commit caused the issue, revert it through the normal PR and
-  passing CI path.
+- For a frontend-only Pages rollback, dispatch `deploy-to-pages.yml` from
+  current `main` with `frontend_source_sha` set to the full SHA of the prior
+  known-good frontend revision. The workflow rebuilds only that frontend
+  source and keeps the current API origin/backend. Do not rerun an old
+  `workflow_run` after `main` advances: its current-main guard rejects that
+  SHA. Do not use a full backend/frontend revert for a frontend-only rollback.
+  See [`dori-release-plan.md`](dori-release-plan.md) for the Dori SHA, command,
+  approval gate and verification steps.
 - Render Free retains only a limited number of prior deploys for dashboard
   rollback, so record the working commit before cutover.
 

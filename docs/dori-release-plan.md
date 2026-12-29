@@ -1,91 +1,192 @@
-# Dori #150 deployment and rollback proposal
+# Dori #150 release and rollback plan
 
-This is a plan for owner approval, not authorization to deploy or change settings.
-PR #151 remains a draft. The 134-name frontend must not be published before the
-backend accepts valid Dori pick and ban requests. The incumbent backend rejects
-Dori as an unknown simulator hero, so successful frontend CI alone is insufficient.
+This runbook describes a staged release for PR #151. It does not authorize a
+merge, deployment, or live setting change. Keep Pages held until the Dori-capable
+backend is deployed and passes the checks below.
 
-## Verified repository configuration
+## Verified configuration and current gaps
 
-- `.github/workflows/deploy-to-pages.yml` runs automatically after successful
-  `CI` for a **push to `main`**, or by manual dispatch from `main`. The automatic
-  build checks that the tested SHA is still current `main`, builds with repository
-  variable `VITE_API_BASE_URL`, and deploys through the `github-pages` environment.
-- `.github/workflows/deploy-backend-render.yml` is manual. Its job requires
-  `RENDER_DOCKER_DEPLOY_ENABLED == 'true'` and `refs/heads/main`, verifies passing
-  CI for current `main`, and submits the SHA to a secret Render deploy hook.
-  A successful hook request establishes that deployment was queued, not readiness.
-- Therefore the checked-in backend workflow **cannot deploy the PR branch's exact
-  reviewed SHA before merging**. Dispatching it with the feature branch does not
-  bypass the main-only gate.
+Read-only GitHub metadata inspection found:
 
-These conclusions come from source inspection. The current Actions variable
-values, environment reviewer rules, Render repository linkage, runtime, deployed
-commit and auto-deploy setting have not been independently verified. No secret
-value was accessed. The recorded service origin in
-[`docker-cicd-runbook.md`](docker-cicd-runbook.md) is documentation, not fresh proof
-of the production configuration.
+- Pages is served from GitHub Actions at
+  `https://djsudartha.github.io/ml2/`; HTTPS is enforced.
+- The active `.github/workflows/deploy-to-pages.yml` starts after successful CI
+  on a push to `main`, and also allows manual dispatch from `main`. Its deploy
+  job uses the `github-pages` environment.
+- The live `github-pages` environment currently allows only `main`, has **no
+  required reviewer**, and allows administrator bypass. It does not currently
+  provide a reliable hold. Do not merge on the assumption that the environment
+  will pause publication.
+- The verified Pages Actions variable `VITE_API_BASE_URL` is the public origin
+  `https://ml2-backend-sfy3.onrender.com`. It is build configuration, not a
+  credential. Confirm it again before release.
+- The last successful Pages deployment is ID `8767404714`, run
+  [51132257665](https://github.com/DJsudartha/ml2/actions/runs/51132257665),
+  from source SHA `86a5517ff6a8bdcf74d745fe4711bf2554b44630`. The old Pages
+  artifact is no longer available. `upload-pages-artifact` defaults to one day
+  of retention, and the artifacts endpoint returned no retained artifact.
 
-[Render supports deploying a specific commit](https://render.com/docs/deploys),
-including a commit reference in a [deploy hook](https://render.com/docs/deploy-hooks).
-That platform capability does not prove that this service can access or deploy
-the reviewed PR SHA. Before a pre-merge backend release, the owner would need to
-verify the linked repository and accepted commit, obtain approval for that exact
-revision and deployment action, then confirm the resulting live deploy's SHA.
-Do not change the service's tracked branch or call its hook as an investigation.
+The checked-in Render workflow is manual, main-only, and inert unless the
+repository variable `RENDER_DOCKER_DEPLOY_ENABLED` is exactly `true`. A
+read-only lookup returned 404 for that variable; treat it as unset or
+unverified. The workflow submits the current main SHA through a secret deploy
+hook. A green workflow means that the request was queued, not that Render is
+serving that revision.
 
-## Proposed safe publication gate
+The Render dashboard could not be inspected in this session. The service's
+linked repository and branch, runtime, live commit, root directory, health
+path, and auto-deploy mode remain unverified. Do not infer them from the Docker
+workflow or the previously documented service URL. No secret values or hook
+URLs were accessed.
 
-If pre-merge exact-revision deployment is unavailable or unverified, use this
-sequence after separate owner approval:
+## Hold Pages before release
 
-1. Record the last successful Pages and backend deployment IDs/SHAs, API origin,
-   service settings and rollback targets. Verify whether Render auto-deploy is on.
-2. **Before merging**, verify or configure an approved hold on Pages publication.
-   The preferred hold is a required reviewer on the existing `github-pages`
-   environment, with the release operator able to withhold approval and without
-   a policy bypass that would publish early. Confirm repository-plan support and
-   protection behavior; see [GitHub environment protections](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
-   and [reviewing deployments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/review-deployments).
-   If that protection is unavailable, obtain approval for an alternative hold,
-   such as temporarily disabling the Pages workflow. Merely intending to cancel
-   a run after merge is not a reliable gate. Do not merge until the hold is proven.
-3. Merge through the approved process while Pages remains held. Record the actual
-   resulting `main` SHA and require its CI, including Docker smoke, to pass.
-   A squash or merge SHA can differ from the reviewed PR head; deploy and record
-   the actual approved revision, rather than silently treating them as identical.
-4. Deploy that tested `main` SHA to Render using the existing gated workflow if
-   its runtime and configuration are approved, or an explicitly approved dashboard
-   procedure. Confirm Render reports a successful deployment of that exact SHA.
-5. On the intended public API origin, verify `/health`, all four draft routes,
-   valid requests containing Dori as a pick and as a ban, and CORS for
-   `https://djsudartha.github.io`. Recommendation provenance must report active
-   artifact SHA-256 `5467be69b1fb20ccd7a9859b3987c56580914a15b6e1c1b6e6263adbf8a53dac`.
-   Check overrides do not exclude Dori. `/health` alone is insufficient.
-6. Only after that evidence passes, approve the held Pages deployment (or restore
-   the approved alternative hold and dispatch Pages from the tested current
-   `main`). Verify the deployed UI uses the intended HTTPS API origin, renders
-   Dori, completes pick/ban requests, and supports the existing full draft/reset.
+The environment reference in YAML alone is not a hold. Before a merge, the
+owner must configure the existing `github-pages` environment in GitHub
+repository Settings:
 
-No workflow file, Pages environment, Actions variable, Render setting or live
-deployment is changed by this plan. Keep the hold active if backend validation
-fails; the existing frontend remains compatible with the new backend catalog.
+1. Add an eligible independent required reviewer. If only one maintainer can
+   approve, either add another reviewer or make an explicit owner decision about
+   self-review; do not leave the environment with nobody able to release.
+2. Disable administrator bypass of protection rules and keep the deployment
+   branch policy restricted to `main`.
+3. Confirm the environment rule is saved. GitHub documents required reviewers
+   and the administrator bypass setting in
+   [deployment environment protections](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
+4. After the protection is configured, dispatch the Pages workflow on the
+   current pre-Dori `main` and confirm the deploy job waits for approval while
+   the currently served Pages deployment remains unchanged. Do not approve the
+   test run; cancel it after confirming the pending gate. **Do not run this
+   probe while the environment still has no reviewer**, because it would
+   publish immediately.
 
-## Rollback order
+The merge must remain blocked until the hold is proven. A workflow that is
+cancelled after publishing is not a hold. GitHub Pages runs share the `pages`
+concurrency group, so freeze unrelated Pages releases while this release is in
+progress.
 
-- If backend validation fails while Pages is held, retain the existing frontend
-  and restore the recorded backend deployment/settings if necessary. Do not
-  release the held frontend.
-- If the Dori frontend is already public, restore the last approved frontend
-  **first**, using an approved Pages deployment or a normal revert PR. The current
-  workflow only permits manual dispatch from `main`; dispatching an old SHA is
-  not an available rollback shortcut. Verify the old frontend is served before
-  considering backend rollback. Restore the prior API variable only if it changed.
-- Browser tabs and cached clients may still contain Dori after frontend rollback.
-  Keep a Dori-compatible backend available until those drafts are reset/retired
-  or an explicit incident plan addresses them. Do not send remaining Dori clients
-  to an incumbent-only backend. Then, if required, restore the recorded backend
-  revision/settings and recheck health, draft contracts and CORS.
-- Retain both committed artifacts and their pins. Rollback does not authorize
-  artifact editing, historical eligibility changes, retraining or Git history
-  rewriting.
+## Verify Render before choosing a backend path
+
+The owner must inspect the Render service in the dashboard without copying
+secret values into the issue, PR, or work log. Record only:
+
+- linked repository and branch;
+- runtime (Python or Docker), root directory, build/start commands, and health
+  check path;
+- auto-deploy mode (On Commit, After CI Checks Pass, or Off);
+- current live deploy SHA and the supported rollback target.
+
+Render's service settings and specific-commit behavior are documented in
+[Deploys](https://render.com/docs/deploys). If auto-deploy is enabled for main,
+the owner must account for that merge-triggered deployment while Pages remains
+held. If using the checked-in manual workflow, verify the service is compatible
+with the Docker runtime and that the non-secret enable variable and secret
+hook are intentionally configured. Never print, paste, or commit the hook URL.
+If these settings cannot be confirmed, stop before merge.
+
+## Release steps
+
+1. Obtain separate owner approval for the live Pages environment protection and
+   the selected Render deployment path. The code changes in this PR do not
+   configure either live service.
+2. Confirm the Pages hold passes the pending-deployment probe above. Record the
+   current Pages deployment ID/source SHA and the verified Render settings.
+3. Merge only through the approved process. Record the resulting `main` SHA;
+   require successful CI on that exact SHA, including the backend, frontend,
+   selector-isolation, and Docker jobs. A merge SHA can differ from the PR
+   head.
+4. Keep the Pages deployment waiting for approval. Deploy the exact tested
+   `main` SHA to Render using the owner-approved path. Wait for Render to show
+   that exact SHA as **Live**; a queued hook or green GitHub request is not
+   enough.
+5. From a machine authorized to make live smoke requests, run:
+
+   ```powershell
+   $api = 'https://ml2-backend-sfy3.onrender.com'
+   python .github/scripts/smoke_backend.py $api --catalog-hero Dori --expected-artifact-sha256 5467be69b1fb20ccd7a9859b3987c56580914a15b6e1c1b6e6263adbf8a53dac --timeout 60
+   ```
+
+   This makes strict Dori-as-pick and Dori-as-ban requests, validates the
+   recommendation response contract and exclusions, and checks the response's
+   active artifact digest. Its 60-second timeout accommodates a cold Render
+   start. Also verify production-origin CORS for
+   `https://djsudartha.github.io`. Do not add a production pool override to
+   force Dori into the returned top-k list; a deterministic test-only pool
+   covers recommendation rows that actually contain Dori.
+6. Only after backend readiness and the exact artifact digest pass, approve the
+   held Pages deployment. Verify its source SHA, HTTPS API origin, Dori catalog
+   selection and image, and successful pick/ban recommendation calls. Confirm
+   the new frontend still supports reset and the complete draft flow.
+
+The backend smoke checks acceptance of Dori in draft state; the test-only
+recommendation fixture verifies that a response row containing Dori passes the
+frontend contract and renders the Dori image. No production request is expected
+to recommend Dori on demand.
+
+## Frontend/backend compatibility
+
+The recommendation API contract remains unchanged. The frontend validator
+accepts a recommendation row with a non-empty hero name, integer rank, finite
+score, string reasons, and no duplicate or already unavailable hero; it does
+not reject names absent from a local catalog. A synthetic Dori response is
+covered at the API client and recommendation-card seams, and backend HTTP
+smokes exercise Dori pick and ban requests.
+
+The pre-Dori frontend at the recorded Pages SHA can accept the JSON row and
+display the Dori name, but its image resolver points to the legacy
+`HeroIcon/Dori.png` location, which is not present. The Dori-enabled frontend
+uses the isolated `SimulatorHeroIcon/Dori.png` placeholder and is covered by a
+rendering test. During a backend-first window or a frontend rollback, a Dori
+recommendation from the old frontend can therefore show a missing image even
+though the API request and response shape remain compatible. Keep that window
+short and record this visual limitation in the release verification. Do not
+copy the placeholder into `HeroIcon/` or alter recognition paths as part of
+this release.
+
+## Reproducible frontend-only rollback
+
+The last known-good frontend source is the deployed SHA
+`86a5517ff6a8bdcf74d745fe4711bf2554b44630`. Do **not** rerun Pages run
+51132257665 after `main` advances: its workflow-run path requires the CI-tested
+SHA to still equal current `main`. Do not dispatch Pages on `main` without a
+source input; that would build the Dori frontend. The old uploaded Pages
+artifact has expired.
+
+The revised Pages workflow supports a manual `frontend_source_sha` input. For
+a rollback, dispatch the workflow from current `main` with the previous
+known-good frontend source SHA:
+
+```powershell
+gh workflow run deploy-to-pages.yml --repo DJsudartha/ml2 --ref main `
+  -f frontend_source_sha=86a5517ff6a8bdcf74d745fe4711bf2554b44630
+```
+
+The workflow requires a full lowercase SHA that is an ancestor of current
+`main`, checks out and builds that frontend revision, and sends the resulting
+static artifact through the same `github-pages` environment gate. It uses the
+current verified `VITE_API_BASE_URL`. This restores only the frontend; it does
+not revert backend source, serving artifact, or Render settings. The build
+summary records the frontend source SHA. This is a reproducible rebuild from
+the prior known-good source revision, not a claim that the expired original
+artifact was recovered byte-for-byte.
+
+After approving the rollback deployment, verify the Pages run built the
+recorded source SHA and the page serves the pre-Dori catalog. Keep the backend
+Dori-compatible so cached or already-open Dori drafts continue to receive API
+responses. Do not roll back Render until Dori-era clients are retired and the
+owner separately approves that step. Preserve both serving artifacts and their
+hash pins; do not revert the whole PR or rewrite Git history as a frontend
+rollback.
+
+## Stop conditions and owner actions
+
+- No merge until the Pages required-review hold is configured and proven.
+- No backend deployment until Render branch, runtime, auto-deploy mode and
+  deploy revision are verified by the owner.
+- No Pages release until Render reports the tested Dori-capable SHA live and
+  the Dori pick/ban, artifact-hash and CORS checks pass.
+- No rollback until the full frontend source SHA is checked and the rollback
+  deployment is approved through `github-pages`.
+- If any check fails, keep Pages held, preserve the current known-good UI, and
+  use the recorded service deployment history. Do not expose credentials or
+  change live settings through this PR.

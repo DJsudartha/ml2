@@ -4,6 +4,7 @@ import { heroes } from "../data/heroes";
 import { HeroGrid } from "./HeroGrid";
 import { PickSlotsColumn } from "./PickSlotsColumn";
 import { BanSlotsRow } from "./BanSlotsRow";
+import { RecommendationBox } from "./RecommendationBox";
 
 describe("Dori simulator integration", () => {
   it("lets users filter and select Dori as a Mage and excludes picked heroes", () => {
@@ -32,5 +33,23 @@ describe("Dori simulator integration", () => {
     for (const image of screen.getAllByRole("img", { name: "Dori" })) {
       expect(image).toHaveAttribute("src", `${import.meta.env.BASE_URL}SimulatorHeroIcon/Dori.png`);
     }
+  });
+
+  it("renders Dori returned by the recommendation API", () => {
+    render(<RecommendationBox
+      team="blue"
+      recommendations={[{ hero: "Dori", rank: 1, score: 7.25, reasons: ["role fit"] }]}
+      visible
+      status="ready"
+      error={null}
+      canRetry={false}
+      onRetry={() => undefined}
+    />);
+
+    expect(screen.getByText("#1 Dori")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Dori" })).toHaveAttribute(
+      "src",
+      `${import.meta.env.BASE_URL}SimulatorHeroIcon/Dori.png`,
+    );
   });
 });

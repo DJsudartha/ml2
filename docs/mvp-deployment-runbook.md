@@ -85,4 +85,12 @@ Check the chosen host's plan and cold-start behavior before release. A sleeping/
 
 ## Rollback
 
-Record last-known-good deployment revisions before each release. For later backend releases, redeploy the prior successful revision using the chosen host's rollback mechanism and restore recorded settings. On the first backend deployment there is no working backend revision to roll back to: disable the failed service and restore the previous frontend deployment if necessary. In GitHub Actions/Pages, redeploy the prior approved frontend revision using the Pages workflow's manual dispatch ref if Pages policy permits it, or revert the release commit through a normal approved revert PR and let `main` publish again. Restore the prior API repository variable before rebuilding if it changed. Verify `/health`, recommendation JSON, CORS and the Pages app after rollback. Do not rewrite source/snapshot hashes or reset main history.
+For the Dori catalog release, use the frontend-only source-SHA rollback and
+backend retention steps in [`dori-release-plan.md`](dori-release-plan.md).
+Do not rerun a stale Pages `workflow_run`, rely on an expired Pages artifact,
+or revert the whole Dori PR to roll back only the frontend. Record the active
+backend SHA and keep it Dori-compatible until Dori-era browser sessions have
+been retired. Restore the prior API origin only if the owner separately
+approved changing it. Verify `/health`, Dori pick/ban requests, artifact digest,
+CORS and the Pages source SHA after rollback. Do not rewrite hashes or Git
+history.

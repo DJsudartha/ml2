@@ -61,9 +61,22 @@ repository Settings:
    publish immediately.
 
 The merge must remain blocked until the hold is proven. A workflow that is
-cancelled after publishing is not a hold. GitHub Pages runs share the `pages`
-concurrency group, so freeze unrelated Pages releases while this release is in
-progress.
+cancelled after publishing is not a hold. The Pages workflow starts for every
+CI completion, but only the `deploy` job enters the `pages` concurrency group;
+its condition admits successful CI for a push to `main` and manual dispatch
+from `main`. Pull-request CI and other ineligible completions skip that job and
+cannot cancel or occupy the release queue.
+
+The deploy job sets `cancel-in-progress: false` and `queue: max`. This matters
+because the default concurrency queue holds only one pending job: a new job
+would cancel and replace the existing pending job even with cancellation of
+running jobs disabled. `queue: max` preserves eligible deployments in their
+queue order, up to 100 pending jobs. If that limit is reached, GitHub cancels
+new arrivals; the owner must stop generating release runs, review the pending
+queue, and retain only intentional deployments. See GitHub's
+[workflow concurrency documentation](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
+The queue serializes publication; it does not replace the `github-pages`
+approval gate. Review each queued run by its source SHA before approving it.
 
 ## Verify Render before choosing a backend path
 
@@ -178,6 +191,27 @@ owner separately approves that step. Preserve both serving artifacts and their
 hash pins; do not revert the whole PR or rewrite Git history as a frontend
 rollback.
 
+### Keep the rollback in place during an incident
+
+The rollback deploys one historical frontend build; it does not change the
+source on `main`. A later successful main push remains eligible to build the
+current frontend and enters the Pages queue. To keep the rollback live until
+the underlying issue is fixed:
+
+1. Keep the `github-pages` required-review protection enabled and administrator
+   bypass disabled. Do not remove the hold after the rollback succeeds.
+2. Do not approve later Pages runs while the incident is open. Inspect each
+   run's recorded source SHA; reject or cancel stale/faulty candidates rather
+   than letting a queued build replace the rollback.
+3. Keep the Dori-capable backend live. Cached Dori drafts may still call it.
+4. After the fix is merged, wait for CI on the exact current `main` SHA, inspect
+   the queued runs, reject obsolete candidates, and approve only the verified
+   fixed frontend. Confirm the published Pages source SHA and full draft flow.
+
+If the approval gate cannot be maintained, stop new main pushes and do not
+dispatch Pages until the gate is restored. The concurrency queue protects
+pending runs from replacement but is not a substitute for release approval.
+
 ## Stop conditions and owner actions
 
 - No merge until the Pages required-review hold is configured and proven.
@@ -187,6 +221,9 @@ rollback.
   the Dori pick/ban, artifact-hash and CORS checks pass.
 - No rollback until the full frontend source SHA is checked and the rollback
   deployment is approved through `github-pages`.
+- Keep the Pages approval gate active after rollback; approve no later frontend
+  until the underlying issue is fixed and the exact repaired main build is
+  verified. Review the up-to-100 pending-run limit if releases accumulate.
 - If any check fails, keep Pages held, preserve the current known-good UI, and
   use the recorded service deployment history. Do not expose credentials or
   change live settings through this PR.

@@ -1033,14 +1033,17 @@ def dense_preflight(frames_count):
 
 
 def test_dense_preflight_counts_only_validated_frames_as_anchors():
-    # 24 frames at 30 fps hold one validated acceptance; the rest await validation.
+    # The controller validates every .25 s (about every 8th frame at 30 fps) and accepts the
+    # layout on its third validation, at the 17th frame. The remaining frames await validation
+    # and previously reused that acceptance as anchors.
     short = dense_preflight(24)
 
     assert short["compatible"] is False
-    assert short["samples_examined"] == 24 and short["anchor_samples"] < 3
+    assert short["samples_examined"] == 24 and short["anchor_samples"] == 1
 
 
 def test_dense_preflight_still_accepts_a_stable_layout_given_enough_time():
+    # Three validated acceptances take about 1.1 s at the .25 s interval; 90 frames is 3 s.
     long = dense_preflight(90)
 
     assert long["compatible"] is True and long["anchor_samples"] == 3
